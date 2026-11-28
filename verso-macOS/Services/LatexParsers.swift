@@ -255,6 +255,44 @@ nonisolated enum SynctexParser {
     }
 }
 
+// MARK: - biblatex backend
+
+nonisolated enum BiblatexBackend {
+    private static let notFound = NSRegularExpression(#"biber: (?:command )?not found"#)
+    private static let usepackage = NSRegularExpression(
+        #"^([^%\n]*?\\usepackage\s*)(?:\[([^\]]*)\])?(\s*\{biblatex\})"#, options: .anchorsMatchLines)
+    private static let backendOption = NSRegularExpression(#"backend\s*=\s*[A-Za-z0-9]+"#)
+    // Style families whose .bbx/.cbx call \RequireBiber[3] in TeX Live 2026 (derived styles share the prefix).
+    // shortcut: a fixed list; extend it when TeX Live adds another Biber-only style.
+    private static let biberOnlyStyle = NSRegularExpression(
+        #"(?:^|[,\s])(?:bib|cite)?style\s*=\s*(?:apa|abnt|accursius|droit-fr|gb7714|gost|oscola|philosophy|software)"#)
+
+    /// latexmk wanted to run Biber, but it is not installed.
+    static func biberMissing(output: String, biberInstalled: Bool) -> Bool {
+        notFound.matches(output) || (!biberInstalled && output.contains("Latexmk: Using biber"))
+    }
+
+    /// `\usepackage[…]{biblatex}` rewritten to `backend=bibtex`; nil if there is nothing to change
+    /// or the style only works with Biber.
+    static func switchToBibtex(_ tex: String) -> String? {
+        let ns = tex as NSString
+        guard let match = usepackage.firstMatch(in: tex, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        let optionsRange = match.range(at: 2)
+        let options = optionsRange.location == NSNotFound ? "" : ns.substring(with: optionsRange)
+        if biberOnlyStyle.matches(options) { return nil } // BibTeX would fail: "Biber backend is required by style"
+        let newOptions: String
+        if backendOption.matches(options) {
+            newOptions = backendOption.stringByReplacingMatches(
+                in: options, range: NSRange(location: 0, length: (options as NSString).length), withTemplate: "backend=bibtex")
+        } else {
+            newOptions = options.trimmingCharacters(in: .whitespaces).isEmpty ? "backend=bibtex" : "backend=bibtex," + options
+        }
+        guard newOptions != options else { return nil }
+        let replacement = ns.substring(with: match.range(at: 1)) + "[\(newOptions)]" + ns.substring(with: match.range(at: 3))
+        return ns.replacingCharacters(in: match.range, with: replacement)
+    }
+}
+
 // MARK: - texcount
 
 nonisolated struct TexcountResult {

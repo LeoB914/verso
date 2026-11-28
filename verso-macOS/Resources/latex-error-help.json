@@ -109,7 +109,7 @@
     "pattern": "Biber|biber",
     "title": "Biber error",
     "explanation": "Biber (the biblatex backend) reported an error or is not installed.",
-    "fix": "Read the Biber message above; if it is missing, install biber via your TeX distribution."
+    "fix": "If Biber is missing, add backend=bibtex to the biblatex options (\\usepackage[backend=bibtex]{biblatex}) or install biber (brew install biber for Homebrew TeX Live, sudo tlmgr install biber for MacTeX). Otherwise read the Biber message above."
   },
   {
     "id": "font-not-found",

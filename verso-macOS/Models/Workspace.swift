@@ -126,6 +126,8 @@ final class Workspace {
     var compileState: CompileState = .idle
     var logEntries: [LogEntry] = []
     var compileOutput = ""
+    /// The last compile needed Biber, which is not installed.
+    var biberMissing = false
     var pdfVersion = 0
     var wordCount: TexcountResult?
 
@@ -629,6 +631,7 @@ final class Workspace {
                                        timeout: TimeInterval(min(max(settings.compileTimeoutSeconds, 10), 600)))
         self.runner = nil
         compileOutput = outcome.output
+        biberMissing = BiblatexBackend.biberMissing(output: outcome.output, biberInstalled: app.tex.tools["biber"] != nil)
 
         if outcome.canceled {
             compileState = .canceled
@@ -682,6 +685,30 @@ final class Workspace {
             pendingCompile = false
             Task { await compile() }
         }
+    }
+
+    /// The project file whose `\usepackage{biblatex}` can switch to `backend=bibtex` (main file
+    /// first), with its rewritten text; nil if there is none or the style only works with Biber.
+    func biblatexBibtexSwitch() -> (relPath: String, text: String, format: TextFormat)? {
+        let texFiles = ProjectFiles.collectFiles(root: root) { ["tex", "ltx"].contains(($0 as NSString).pathExtension.lowercased()) }
+        for file in [config.mainFile] + texFiles.filter({ $0 != config.mainFile }) {
+            guard let text = content(of: file), let switched = BiblatexBackend.switchToBibtex(text),
+                  let url = url(for: file), let format = try? ProjectFiles.readText(url).format else { continue }
+            return (file, switched, format)
+        }
+        return nil
+    }
+
+    /// Apply `biblatexBibtexSwitch()` and recompile from scratch.
+    func switchBiblatexToBibtex() {
+        saveAll()
+        guard let change = biblatexBibtexSwitch(), let url = url(for: change.relPath) else { return }
+        // Synchronous: the snapshot must hold the file before it is rewritten.
+        takeSnapshotNow(reason: "Before switching biblatex to BibTeX")
+        guard (try? ProjectFiles.writeText(change.text, to: url, format: change.format)) != nil else { return }
+        reloadOpenDocuments([change.relPath])
+        biberMissing = false
+        cleanBuild()
     }
 
     func cancelCompile() {

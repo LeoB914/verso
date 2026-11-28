@@ -550,6 +550,7 @@ struct ProblemsPanel: View {
             .padding(.horizontal, 8)
             .frame(height: 28)
             Divider()
+            if workspace.biberMissing { BiberMissingBanner(workspace: workspace) }
             if showRawLog {
                 ScrollView {
                     Text(workspace.compileOutput.isEmpty ? "No compiler output yet." : workspace.compileOutput)
@@ -580,6 +581,38 @@ struct ProblemsPanel: View {
         selection = entry.id
         guard let file = entry.file else { return }
         workspace.jump(to: file, line: entry.line ?? 1)
+    }
+}
+
+/// Shown when biblatex asked for Biber but it is not installed.
+private struct BiberMissingBanner: View {
+    let workspace: Workspace
+    @State private var canSwitch = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "books.vertical").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Biber is not installed").font(.system(size: 12, weight: .semibold))
+                Text(canSwitch
+                     ? "biblatex uses Biber by default. Switch this project to BibTeX, which every TeX installation has, or install Biber."
+                     : "This bibliography style needs Biber. Install it: brew install biber (Homebrew TeX Live) or sudo tlmgr install biber (MacTeX, BasicTeX), then compile again.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            if canSwitch {
+                Button("Switch to BibTeX") { workspace.switchBiblatexToBibtex() }
+                    .controlSize(.small)
+                    .help("Adds backend=bibtex to \\usepackage{biblatex} and recompiles. A snapshot is taken first.")
+            }
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.1))
+        .task { canSwitch = workspace.biblatexBibtexSwitch() != nil }
+        Divider()
     }
 }
 
