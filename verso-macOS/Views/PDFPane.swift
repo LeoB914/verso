@@ -200,6 +200,8 @@ struct PDFPane: View {
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewDocumentChanged)) { note in
             updatePage(note.object as? PDFView)
         }
+        // The first document is set in makeNSView, before the notifications above are subscribed.
+        .onAppear { DispatchQueue.main.async { updatePage(workspace.pdf.view) } }
     }
 
     private func updatePage(_ view: PDFView?) {
