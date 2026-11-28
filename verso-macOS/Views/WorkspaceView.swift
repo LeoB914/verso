@@ -83,6 +83,12 @@ struct WorkspaceView: View {
                     Button("Compile") { Task { await workspace.compile() } }
                     Button("Recompile from Scratch (clears the build directory)") { workspace.cleanBuild() }
                     Divider()
+                    // Also here: the toolbar picker moves into the overflow menu in narrow windows.
+                    Picker("TeX Engine", selection: Binding(get: { workspace.config.compiler }, set: { workspace.setCompiler($0) })) {
+                        ForEach(Compiler.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    Divider()
                     Button("Show Build Folder in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([workspace.buildDirectory])
                     }
