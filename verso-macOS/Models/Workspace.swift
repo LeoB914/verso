@@ -616,7 +616,9 @@ final class Workspace {
         let started = Date()
         var arguments: [String] = []
         if fresh { arguments.append("-gg") }
-        arguments += [config.compiler.latexmkFlag, "-synctex=1", "-interaction=nonstopmode", "-file-line-error"]
+        // -f: like Overleaf, keep going past errors (bad .bib entry, typo) so reruns still
+        // resolve the table of contents, references and citations.
+        arguments += [config.compiler.latexmkFlag, "-f", "-synctex=1", "-interaction=nonstopmode", "-file-line-error"]
         if config.shellEscape { arguments.append("-shell-escape") }
         arguments += ["-outdir=\(buildDirectory.path)", mainURL.path]
 
