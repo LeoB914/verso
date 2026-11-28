@@ -524,21 +524,25 @@ nonisolated struct BibEntry: Identifiable, Hashable {
     var title: String { fields["title"] ?? "" }
     var year: String { fields["year"] ?? String((fields["date"] ?? "").prefix(4)) }
 
-    /// "Knuth (1984): The TeXbook"
+    /// "Knuth (1984)": author and year like the citation itself; title only as a fallback.
     var summary: String {
         var prefix: [String] = []
         if !author.isEmpty {
-            let names = author.components(separatedBy: " and ")
-            var short = names.prefix(2).map { name in
-                name.split(separator: ",").reversed().joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            let names = author.components(separatedBy: " and ").filter { $0.trimmingCharacters(in: .whitespaces) != "others" }
+            let last = names.map { raw -> String in
+                let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                // "{World Health Organization}" is one corporate name; "Knuth, Donald" or "Donald Knuth" → Knuth.
+                if name.hasPrefix("{") && name.hasSuffix("}") { return String(name.dropFirst().dropLast()) }
+                let family = name.contains(",") ? String(name.split(separator: ",")[0]) : String(name.split(separator: " ").last ?? "")
+                return family.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "")
+                    .trimmingCharacters(in: .whitespaces)
             }
-            if names.count > 2 { short.append("et al.") }
-            prefix.append(short.joined(separator: "; "))
+            let etAl = names.count > 2 || author.range(of: #"\band\s+others\b"#, options: .regularExpression) != nil
+            if let first = last.first { prefix.append(etAl ? "\(first) et al." : last.joined(separator: " & ")) }
         }
         if !year.isEmpty { prefix.append("(\(year))") }
         let head = prefix.joined(separator: " ")
-        if title.isEmpty { return head.isEmpty ? key : head }
-        return head.isEmpty ? title : "\(head): \(title)"
+        return head.isEmpty ? (title.isEmpty ? key : title) : head
     }
 }
 

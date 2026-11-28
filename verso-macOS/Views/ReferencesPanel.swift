@@ -42,6 +42,7 @@ struct ReferencesPanel: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.key).font(.system(size: 12, weight: .medium, design: .monospaced))
                         Text(entry.summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                            .help(entry.title)
                     }
                     .padding(.vertical, 2)
                     .contentShape(Rectangle())
@@ -249,6 +250,7 @@ struct CitePickerSheet: View {
         guard !query.isEmpty else { return workspace.bibEntries }
         return workspace.bibEntries.filter {
             $0.key.localizedCaseInsensitiveContains(query) || $0.summary.localizedCaseInsensitiveContains(query)
+                || $0.title.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -262,6 +264,7 @@ struct CitePickerSheet: View {
                     Text(entry.key).font(.system(size: 12, weight: .medium, design: .monospaced))
                     Text(entry.summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .help(entry.title)
             }
             .frame(minHeight: 280)
             HStack {
