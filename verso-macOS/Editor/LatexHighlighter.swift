@@ -29,7 +29,7 @@ enum EditorTheme {
     static let keyword = dynamic(hex(0xA626A4), hex(0xC792EA))
     static let argument = dynamic(hex(0xB76B01), hex(0xF78C6C))
     static let math = dynamic(hex(0x50A14F), hex(0xC3E88D))
-    static let heading = dynamic(hex(0xE45649), hex(0xFF5370))
+    static let heading = dynamic(hex(0x0B6E79), hex(0x5FD4E0)) // not red: red reads as an error
     static let error = dynamic(hex(0xE5484D), hex(0xFF6369))
     static let warning = dynamic(hex(0xD08700), hex(0xFFB224))
 }
