@@ -154,7 +154,7 @@ private struct PaneLayout: View {
         GeometryReader { geometry in
             let total = geometry.size.width
             let sidebar = workspace.sidebarVisible ? min(max(sidebarWidth, 180), 480) : 0
-            let remaining = total - sidebar - (workspace.sidebarVisible ? 1 : 0)
+            let remaining = total - sidebar - (workspace.sidebarVisible ? Splitter.thickness : 0)
             let pdf = workspace.pdfVisible ? min(max(remaining * pdfFraction, 240), max(240, remaining - 300)) : 0
             HStack(spacing: 0) {
                 if workspace.sidebarVisible {
@@ -163,7 +163,7 @@ private struct PaneLayout: View {
                     Splitter(axis: .horizontal, value: $sidebarWidth, range: 180...480)
                 }
                 EditorColumn(workspace: workspace)
-                    .frame(width: max(0, remaining - pdf - (workspace.pdfVisible ? 1 : 0)))
+                    .frame(width: max(0, remaining - pdf - (workspace.pdfVisible ? Splitter.thickness : 0)))
                 if workspace.pdfVisible {
                     Splitter(axis: .horizontal, value: Binding(
                         get: { pdf },
@@ -177,9 +177,11 @@ private struct PaneLayout: View {
     }
 }
 
-/// 1-pt divider with a wider invisible drag handle.
+/// 1-pt divider inside a wider drag strip. The strip takes real layout space: an overlay
+/// reaching into the editor or PDF would lose the mouse to those AppKit views.
 struct Splitter: View {
     enum Axis { case horizontal, vertical }
+    static let thickness = 7.0
     let axis: Axis
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -188,25 +190,21 @@ struct Splitter: View {
     @State private var start: Double?
 
     var body: some View {
+        let horizontal = axis == .horizontal
         Rectangle()
             .fill(Color(nsColor: .separatorColor))
-            .frame(width: axis == .horizontal ? 1 : nil, height: axis == .vertical ? 1 : nil)
-            .overlay {
-                Color.clear
-                    .frame(width: axis == .horizontal ? 8 : nil, height: axis == .vertical ? 8 : nil)
-                    .contentShape(Rectangle())
-                    .onHover { inside in
-                        if inside { (axis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push() } else { NSCursor.pop() }
-                    }
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { drag in
-                            if start == nil { start = value }
-                            let delta = Double(axis == .horizontal ? drag.translation.width : drag.translation.height)
-                            value = min(max((start ?? value) + (invert ? -delta : delta), range.lowerBound), range.upperBound)
-                        }
-                        .onEnded { _ in start = nil })
-            }
-            .zIndex(1)
+            .frame(width: horizontal ? 1 : nil, height: horizontal ? nil : 1)
+            .frame(width: horizontal ? Self.thickness : nil, height: horizontal ? nil : Self.thickness)
+            .frame(maxWidth: horizontal ? nil : .infinity, maxHeight: horizontal ? .infinity : nil)
+            .contentShape(Rectangle())
+            .pointerStyle(horizontal ? .columnResize : .rowResize)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { drag in
+                    if start == nil { start = value }
+                    let delta = Double(horizontal ? drag.translation.width : drag.translation.height)
+                    value = min(max((start ?? value) + (invert ? -delta : delta), range.lowerBound), range.upperBound)
+                }
+                .onEnded { _ in start = nil })
     }
 }
 
