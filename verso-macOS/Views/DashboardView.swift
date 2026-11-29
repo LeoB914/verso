@@ -79,7 +79,12 @@ struct DashboardView: View {
             }
         }
         .searchable(text: $query, placement: .toolbar, prompt: "Search projects…")
-        .onAppear { registry.load() }
+        .onAppear {
+            registry.load()
+            // Nothing on the dashboard sets a cursor, so a resize cursor left over from the
+            // project window's splitters would otherwise stay.
+            NSCursor.arrow.set()
+        }
     }
 
     private var tagSidebar: some View {

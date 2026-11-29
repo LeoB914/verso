@@ -201,7 +201,7 @@ struct Splitter: View {
             .frame(width: horizontal ? Self.thickness : nil, height: horizontal ? nil : Self.thickness)
             .frame(maxWidth: horizontal ? nil : .infinity, maxHeight: horizontal ? .infinity : nil)
             .contentShape(Rectangle())
-            .pointerStyle(horizontal ? .columnResize : .rowResize)
+            .background(ResizeCursorArea(cursor: horizontal ? .resizeLeftRight : .resizeUpDown))
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { drag in
                     if start == nil { start = value }
@@ -209,6 +209,22 @@ struct Splitter: View {
                     value = min(max((start ?? value) + (invert ? -delta : delta), range.lowerBound), range.upperBound)
                 }
                 .onEnded { _ in start = nil })
+    }
+}
+
+/// Resize cursor as an AppKit cursor rect: AppKit restores the arrow when the mouse leaves
+/// or the view goes away. SwiftUI's pointerStyle could keep the resize cursor on the dashboard.
+private struct ResizeCursorArea: NSViewRepresentable {
+    let cursor: NSCursor
+
+    func makeNSView(context: Context) -> CursorView { CursorView() }
+    func updateNSView(_ view: CursorView, context: Context) { view.cursor = cursor }
+
+    final class CursorView: NSView {
+        var cursor: NSCursor = .arrow { didSet { window?.invalidateCursorRects(for: self) } }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: cursor) }
+        // Clicks and drags go to the SwiftUI gesture.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
