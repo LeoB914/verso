@@ -75,6 +75,7 @@ struct PanelHeader<Trailing: View>: View {
 struct FileTreePanel: View {
     @Bindable var workspace: Workspace
     @State private var selection: String?
+    @State private var expanded: Set<String> = []
     @State private var dropTargeted = false
 
     var body: some View {
@@ -87,7 +88,7 @@ struct FileTreePanel: View {
             }
             Divider()
             List(selection: $selection) {
-                OutlineGroup(workspace.tree.children ?? [], children: \.children) { node in
+                FileTreeRows(nodes: workspace.tree.children ?? [], expanded: $expanded) { node in
                     FileRow(node: node, isMain: node.relPath == workspace.config.mainFile)
                         .tag(node.relPath)
                         .contextMenu { menu(for: node) }
@@ -107,8 +108,15 @@ struct FileTreePanel: View {
             }
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in drop(providers, into: "") }
             .onChange(of: selection) { _, path in
-                guard let path, let node = find(path, in: workspace.tree), !node.isDirectory else { return }
-                workspace.openFile(path)
+                guard let path, let node = find(path, in: workspace.tree) else { return }
+                if node.isDirectory {
+                    // A click on the folder row toggles it; the selection goes back to the open
+                    // file so the next click on the same folder registers again.
+                    if expanded.remove(path) == nil { expanded.insert(path) }
+                    selection = workspace.activePath
+                } else {
+                    workspace.openFile(path)
+                }
             }
             .onChange(of: workspace.activePath) { _, path in
                 if selection != path { selection = path }
@@ -197,6 +205,27 @@ struct FileTreePanel: View {
             if !external.isEmpty { workspace.importFiles(external, into: directory) }
         }
         return true
+    }
+}
+
+/// Like OutlineGroup, but with the expanded folders in our hands so a click on a row can toggle them.
+private struct FileTreeRows<Row: View>: View {
+    let nodes: [FileNode]
+    @Binding var expanded: Set<String>
+    @ViewBuilder let row: (FileNode) -> Row
+
+    var body: some View {
+        ForEach(nodes) { node in
+            if let children = node.children {
+                DisclosureGroup(isExpanded: Binding(
+                    get: { expanded.contains(node.relPath) },
+                    set: { if $0 { expanded.insert(node.relPath) } else { expanded.remove(node.relPath) } })) {
+                    FileTreeRows(nodes: children, expanded: $expanded, row: row)
+                } label: { row(node) }
+            } else {
+                row(node)
+            }
+        }
     }
 }
 
