@@ -55,6 +55,16 @@ struct WorkspaceTests {
         #expect(try folder.read("main.tex").hasSuffix("% one\n% two\n"))
     }
 
+    @Test func tabsCanBeReordered() throws {
+        let (folder, workspace) = try makeProject()
+        for name in ["a.tex", "b.tex"] { try folder.write(name, "") }
+        for name in ["main.tex", "a.tex", "b.tex"] { workspace.openFile(name) }
+        workspace.moveTab("main.tex", to: "b.tex")
+        #expect(workspace.documents.map(\.relPath) == ["a.tex", "b.tex", "main.tex"])
+        workspace.moveTab("main.tex", to: "a.tex")
+        #expect(workspace.documents.map(\.relPath) == ["main.tex", "a.tex", "b.tex"])
+    }
+
     @Test func projectSettingsLiveInDotVerso() throws {
         let (folder, workspace) = try makeProject()
         #expect(ProjectConfig.directoryName == ".verso")

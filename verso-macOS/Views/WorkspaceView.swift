@@ -1,5 +1,6 @@
 import PDFKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct WorkspaceView: View {
     @Bindable var workspace: Workspace
@@ -228,6 +229,22 @@ private struct ResizeCursorArea: NSViewRepresentable {
     }
 }
 
+/// Reorders tabs live while one is dragged across the others.
+private struct TabDropDelegate: DropDelegate {
+    let target: String
+    @Binding var dragged: String?
+    let workspace: Workspace
+
+    func dropEntered(info: DropInfo) {
+        if let dragged, dragged != target { workspace.moveTab(dragged, to: target) }
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool {
+        dragged = nil
+        return true
+    }
+}
+
 /// Calls `action` on a middle click and lets every other click through to SwiftUI.
 private struct MiddleClickArea: NSViewRepresentable {
     let action: () -> Void
@@ -361,6 +378,7 @@ private struct PDFPreview: NSViewRepresentable {
 
 struct TabsBar: View {
     @Bindable var workspace: Workspace
+    @State private var dragged: String?
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -371,6 +389,11 @@ struct TabsBar: View {
                             select: { workspace.activate(document.relPath) },
                             close: { workspace.closeTab(document.relPath) })
                         .overlay(MiddleClickArea { workspace.closeTab(document.relPath) })
+                        .onDrag {
+                            dragged = document.relPath
+                            return NSItemProvider(object: document.relPath as NSString)
+                        }
+                        .onDrop(of: [.text], delegate: TabDropDelegate(target: document.relPath, dragged: $dragged, workspace: workspace))
                         .contextMenu {
                             Button("Close") { workspace.closeTab(document.relPath) }
                             Button("Close Other Tabs") { workspace.closeOtherTabs(document.relPath) }
