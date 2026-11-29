@@ -419,32 +419,36 @@ struct FormatToolbar: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            Menu {
-                ForEach(Self.fontSizes, id: \.0) { command, label in
-                    Button(label) { run { $0.applyFontSize(command) } }
+            // Scrolls instead of pushing the editor over the sidebar in narrow windows.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    Menu {
+                        ForEach(Self.fontSizes, id: \.0) { command, label in
+                            Button(label) { run { $0.applyFontSize(command) } }
+                        }
+                    } label: { Label("Size", systemImage: "textformat.size") }
+                        .help("Font size")
+                        .fixedSize()
+                    Menu {
+                        ForEach(Self.sections, id: \.0) { command, label in
+                            Button(label) { run { $0.insertSection(command) } }
+                        }
+                    } label: { Label("Section", systemImage: "number") }
+                        .help("Insert section heading")
+                        .fixedSize()
+                    divider
+                    iconButton("bold", "Bold (⌘B)") { run { $0.wrapSelection(command: "\\textbf") } }
+                    iconButton("italic", "Italic (⌘I)") { run { $0.wrapSelection(command: "\\textit") } }
+                    iconButton("function", "Display math block (⇧⌘M)") { run { $0.insertMathBlock() } }
+                    divider
+                    iconButton("photo", "Insert image") { workspace.insertImage() }
+                    iconButton("tablecells", "Insert table") { workspace.showTableDialog = true }
+                    iconButton("quote.opening", "Insert citation (⇧⌘C)") { workspace.showCitePicker = true }
+                    divider
+                    iconButton("arrow.uturn.backward", "Undo (⌘Z)") { run { $0.undoManager?.undo() } }
+                    iconButton("arrow.uturn.forward", "Redo (⇧⌘Z)") { run { $0.undoManager?.redo() } }
                 }
-            } label: { Label("Size", systemImage: "textformat.size") }
-                .help("Font size")
-                .fixedSize()
-            Menu {
-                ForEach(Self.sections, id: \.0) { command, label in
-                    Button(label) { run { $0.insertSection(command) } }
-                }
-            } label: { Label("Section", systemImage: "number") }
-                .help("Insert section heading")
-                .fixedSize()
-            divider
-            iconButton("bold", "Bold (⌘B)") { run { $0.wrapSelection(command: "\\textbf") } }
-            iconButton("italic", "Italic (⌘I)") { run { $0.wrapSelection(command: "\\textit") } }
-            iconButton("function", "Display math block (⇧⌘M)") { run { $0.insertMathBlock() } }
-            divider
-            iconButton("photo", "Insert image") { workspace.insertImage() }
-            iconButton("tablecells", "Insert table") { workspace.showTableDialog = true }
-            iconButton("quote.opening", "Insert citation (⇧⌘C)") { workspace.showCitePicker = true }
-            divider
-            iconButton("arrow.uturn.backward", "Undo (⌘Z)") { run { $0.undoManager?.undo() } }
-            iconButton("arrow.uturn.forward", "Redo (⇧⌘Z)") { run { $0.undoManager?.redo() } }
-            Spacer()
+            }
             iconButton("text.page.badge.magnifyingglass", "Jump to PDF (⌥⌘→)") { workspace.syncToPDF() }
         }
         .menuStyle(.borderlessButton)
