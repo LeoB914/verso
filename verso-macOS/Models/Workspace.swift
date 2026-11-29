@@ -631,7 +631,7 @@ final class Workspace {
                                        timeout: TimeInterval(min(max(settings.compileTimeoutSeconds, 10), 600)))
         self.runner = nil
         compileOutput = outcome.output
-        biberMissing = BiblatexBackend.biberMissing(output: outcome.output, biberInstalled: app.tex.tools["biber"] != nil)
+        biberMissing = BiblatexBackend.biberMissing(output: outcome.output)
 
         if outcome.canceled {
             compileState = .canceled

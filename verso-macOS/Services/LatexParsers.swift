@@ -258,7 +258,7 @@ nonisolated enum SynctexParser {
 // MARK: - biblatex backend
 
 nonisolated enum BiblatexBackend {
-    private static let notFound = NSRegularExpression(#"biber: (?:command )?not found"#)
+    private static let notFound = NSRegularExpression(#"biber: (?:command )?not found|command not found: biber"#)
     private static let usepackage = NSRegularExpression(
         #"^([^%\n]*?\\usepackage\s*)(?:\[([^\]]*)\])?(\s*\{biblatex\})"#, options: .anchorsMatchLines)
     private static let backendOption = NSRegularExpression(#"backend\s*=\s*[A-Za-z0-9]+"#)
@@ -267,9 +267,10 @@ nonisolated enum BiblatexBackend {
     private static let biberOnlyStyle = NSRegularExpression(
         #"(?:^|[,\s])(?:bib|cite)?style\s*=\s*(?:apa|abnt|accursius|droit-fr|gb7714|gost|oscola|philosophy|software)"#)
 
-    /// latexmk wanted to run Biber, but it is not installed.
-    static func biberMissing(output: String, biberInstalled: Bool) -> Bool {
-        notFound.matches(output) || (!biberInstalled && output.contains("Latexmk: Using biber"))
+    /// latexmk wanted to run Biber, but the shell could not find it. Only the real error counts:
+    /// tool detection runs at app start and goes stale when Biber is installed later.
+    static func biberMissing(output: String) -> Bool {
+        notFound.matches(output)
     }
 
     /// `\usepackage[…]{biblatex}` rewritten to `backend=bibtex`; nil if there is nothing to change
