@@ -228,6 +228,24 @@ private struct ResizeCursorArea: NSViewRepresentable {
     }
 }
 
+/// Calls `action` on a middle click and lets every other click through to SwiftUI.
+private struct MiddleClickArea: NSViewRepresentable {
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> ClickView { ClickView() }
+    func updateNSView(_ view: ClickView, context: Context) { view.action = action }
+
+    final class ClickView: NSView {
+        var action: () -> Void = {}
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            NSApp.currentEvent?.type == .otherMouseDown ? super.hitTest(point) : nil
+        }
+        override func otherMouseDown(with event: NSEvent) {
+            if event.buttonNumber == 2 { action() } else { super.otherMouseDown(with: event) }
+        }
+    }
+}
+
 // MARK: - Conflict banner
 
 /// Shown when another program changed a file that has unsaved edits in Verso.
@@ -352,6 +370,7 @@ struct TabsBar: View {
                             isMain: document.relPath == workspace.config.mainFile,
                             select: { workspace.activate(document.relPath) },
                             close: { workspace.closeTab(document.relPath) })
+                        .overlay(MiddleClickArea { workspace.closeTab(document.relPath) })
                         .contextMenu {
                             Button("Close") { workspace.closeTab(document.relPath) }
                             Button("Close Other Tabs") { workspace.closeOtherTabs(document.relPath) }
