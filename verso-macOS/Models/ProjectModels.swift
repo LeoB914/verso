@@ -2,8 +2,12 @@ import Foundation
 
 /// Locations of app data (`~/Library/Application Support/Verso`).
 nonisolated enum AppPaths {
+    // Tests (and the app instance hosting them) get a throwaway folder instead of the user's data.
+    private static let base = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        ? FileManager.default.temporaryDirectory.appendingPathComponent("verso-tests-\(UUID().uuidString)", isDirectory: true)
+        : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+
     static var supportDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("Verso", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir

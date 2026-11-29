@@ -62,6 +62,13 @@ struct WorkspaceTests {
     }
 }
 
+struct AppPathsTests {
+    @Test func testsNeverWriteToTheRealAppData() {
+        let real = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #expect(!AppPaths.historyDirectory.path.hasPrefix(real.path))
+    }
+}
+
 struct ProjectIndexTests {
     @Test func openBuffersWinOverDiskAndInputsAreFollowed() throws {
         let folder = try TemporaryFolder()
