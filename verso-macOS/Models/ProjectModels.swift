@@ -14,6 +14,8 @@ nonisolated enum AppPaths {
     }
 
     static var registryFile: URL { supportDirectory.appendingPathComponent("projects.json") }
+    /// Settings file of Verso 1.0 (Electron), read once to take over its project list.
+    static var legacyConfigFile: URL { supportDirectory.appendingPathComponent("config.json") }
     static var userTemplatesDirectory: URL { supportDirectory.appendingPathComponent("templates", isDirectory: true) }
     static var historyDirectory: URL { supportDirectory.appendingPathComponent("history", isDirectory: true) }
 }
@@ -53,7 +55,9 @@ struct ProjectConfig: Codable, Equatable {
     }
 
     static func read(root: URL) -> ProjectConfig? {
-        guard var data = try? Data(contentsOf: configURL(root: root)) else { return nil }
+        // Verso 1.0 (Electron) kept the same settings in .openleaf/project.json.
+        let legacy = root.appendingPathComponent(".openleaf").appendingPathComponent("project.json")
+        guard var data = (try? Data(contentsOf: configURL(root: root))) ?? (try? Data(contentsOf: legacy)) else { return nil }
         if data.starts(with: [0xEF, 0xBB, 0xBF]) { data.removeFirst(3) }
         return try? JSONDecoder().decode(ProjectConfig.self, from: data)
     }
@@ -122,12 +126,27 @@ final class ProjectRegistry {
     private init() { load() }
 
     func load() {
-        guard let data = try? Data(contentsOf: AppPaths.registryFile),
-              let decoded = try? JSONDecoder().decode([RegistryEntry].self, from: data) else {
-            entries = []
+        guard let data = try? Data(contentsOf: AppPaths.registryFile) else {
+            // First start after updating from 1.0: take over its project list once.
+            entries = dedupe(Self.legacyEntries(configFile: AppPaths.legacyConfigFile))
+            if !entries.isEmpty { persist() }
             return
         }
-        entries = dedupe(decoded)
+        entries = (try? JSONDecoder().decode([RegistryEntry].self, from: data)).map(dedupe) ?? []
+    }
+
+    /// Projects from the `projects` key of Verso 1.0's `config.json` (its pane layout is dropped).
+    static func legacyEntries(configFile: URL) -> [RegistryEntry] {
+        struct Legacy: Decodable {
+            struct Project: Decodable { var path: String; var name: String?; var lastOpened: Double?; var tags: [String]? }
+            var projects: [Project]
+        }
+        guard let data = try? Data(contentsOf: configFile),
+              let legacy = try? JSONDecoder().decode(Legacy.self, from: data) else { return [] }
+        return legacy.projects.map {
+            RegistryEntry(path: $0.path, name: $0.name ?? ($0.path as NSString).lastPathComponent,
+                          lastOpened: $0.lastOpened ?? 0, tags: $0.tags ?? [], uiState: nil)
+        }
     }
 
     private func persist() {

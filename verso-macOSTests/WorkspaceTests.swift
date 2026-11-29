@@ -91,3 +91,30 @@ struct ProcessIdentityTests {
         #expect(ProcessIdentity.startTime(of: 999_999) == nil)
     }
 }
+
+@MainActor
+struct LegacyMigrationTests {
+    @Test func takesOverTheProjectListOfVerso1() throws {
+        let folder = try TemporaryFolder()
+        let config = try folder.write("config.json", """
+            {"firstRunDone":true,"projects":[
+              {"path":"/Users/me/Thesis","name":"Thesis","lastOpened":1700000000000,"tags":["uni"],
+               "uiState":{"sidebarSize":20,"activeTab":null,"pdfZoomMode":"fitWidth"}},
+              {"path":"/Users/me/Paper"}]}
+            """)
+        let entries = ProjectRegistry.legacyEntries(configFile: config)
+        #expect(entries.map(\.name) == ["Thesis", "Paper"])
+        #expect(entries[0].tags == ["uni"] && entries[0].lastOpened == 1_700_000_000_000)
+        #expect(ProjectRegistry.legacyEntries(configFile: folder.url.appendingPathComponent("missing.json")).isEmpty)
+    }
+
+    @Test func readsProjectSettingsFromDotOpenleaf() throws {
+        let folder = try TemporaryFolder()
+        try folder.write(".openleaf/project.json", #"{"mainFile":"thesis.tex","compiler":"lualatex"}"#)
+        let config = try #require(ProjectConfig.read(root: folder.url))
+        #expect(config.mainFile == "thesis.tex" && config.compiler == .lualatex)
+
+        try folder.write(".verso/project.json", #"{"mainFile":"new.tex"}"#)
+        #expect(ProjectConfig.read(root: folder.url)?.mainFile == "new.tex")
+    }
+}
