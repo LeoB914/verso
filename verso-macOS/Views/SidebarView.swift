@@ -85,10 +85,12 @@ struct FileTreePanel: View {
                 Button { newFolder(in: "") } label: { Image(systemName: "folder.badge.plus") }.help("New Folder (⇧⌘N)")
                 Button { importFiles(into: "") } label: { Image(systemName: "square.and.arrow.down") }.help("Add files to the project")
                 Button { workspace.refreshTree() } label: { Image(systemName: "arrow.clockwise") }.help("Refresh")
+                agentMenu
             }
             Divider()
             List(selection: $selection) {
-                FileTreeRows(nodes: workspace.tree.children ?? [], expanded: $expanded) { node in
+                FileTreeRows(nodes: (workspace.tree.children ?? []).filter { !Self.agentFiles.contains($0.relPath) },
+                             expanded: $expanded) { node in
                     FileRow(node: node, isMain: node.relPath == workspace.config.mainFile)
                         .tag(node.relPath)
                         .contextMenu { menu(for: node) }
@@ -126,6 +128,26 @@ struct FileTreePanel: View {
         .overlay {
             if dropTargeted { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2).padding(4) }
         }
+    }
+
+    /// Instructions for coding agents: kept out of the file list, opened from their own menu.
+    private static let agentFiles = ["AGENTS.md", "CLAUDE.md"]
+
+    private var agentMenu: some View {
+        Menu {
+            ForEach(Self.agentFiles, id: \.self) { name in
+                if workspace.tree.children?.contains(where: { $0.relPath == name }) == true {
+                    Button("Open \(name)") { workspace.openFile(name) }
+                } else {
+                    Button("Create \(name)") { workspace.createFile(named: name, in: "") }
+                }
+            }
+        } label: {
+            Image(systemName: "sparkles")
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Agent Instructions (AGENTS.md, CLAUDE.md)")
     }
 
     private func find(_ path: String, in node: FileNode) -> FileNode? {
