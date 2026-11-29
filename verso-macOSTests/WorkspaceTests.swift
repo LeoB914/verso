@@ -93,6 +93,20 @@ struct ProjectIndexTests {
     }
 }
 
+struct FigureIncludeTests {
+    @Test func figureFilesPointToTheirInputLine() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("main.tex", "\\documentclass{article}\n\\begin{document}\n\\input{chapters/one}\n\\end{document}\n")
+        try folder.write("chapters/one.tex", "\\section{One}\n\\begin{figure}\n  \\input{figures/plot}\n\\end{figure}\n")
+        try folder.write("figures/plot.tex", "\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n")
+        let index = ProjectIndex.build(root: folder.url, mainFile: "main.tex", fallbackFile: nil, openTexts: [:])
+        let include = try #require(index.figureIncludes["figures/plot.tex"])
+        #expect(include.file == "chapters/one.tex" && include.line == 3)
+        // A chapter with its own sections and figures is not a figure file.
+        #expect(index.figureIncludes["chapters/one.tex"] == nil)
+    }
+}
+
 struct ProcessIdentityTests {
     @Test func identifiesTheSameProcessOnly() {
         let me = ProcessIdentity.startTime(of: getpid())

@@ -138,6 +138,7 @@ final class Workspace {
     var labels: [LabelInfo] = []
     var bibEntries: [BibEntry] = []
     var definitions: [DefinitionEntry] = []
+    @ObservationIgnored var figureIncludes: [String: (file: String, line: Int)] = [:]
 
     // Status / sheets
     var cursorLine = 1
@@ -786,7 +787,13 @@ final class Workspace {
             file = URL(fileURLWithPath: file).standardizedFileURL.path
             let rootPath = self.root.standardizedFileURL.path + "/"
             guard file.hasPrefix(rootPath) else { return }
-            self.jump(to: String(file.dropFirst(rootPath.count)), line: edit.line)
+            let relPath = String(file.dropFirst(rootPath.count))
+            // A click on a figure kept in its own file lands on its \input, not inside the TikZ code.
+            if let include = self.figureIncludes[relPath] {
+                self.jump(to: include.file, line: include.line)
+            } else {
+                self.jump(to: relPath, line: edit.line)
+            }
         }
     }
 
@@ -834,6 +841,7 @@ final class Workspace {
             self.definitions = index.definitions
             self.outline = index.outline
             self.bibEntries = index.bibEntries
+            self.figureIncludes = index.figureIncludes
         }
     }
 
@@ -947,6 +955,8 @@ nonisolated struct ProjectIndex {
     var definitions: [DefinitionEntry] = []
     var outline: [SectionNode] = []
     var bibEntries: [BibEntry] = []
+    /// Files that hold only a figure (TikZ, pgfplots, …) → the `\input` line that includes them.
+    var figureIncludes: [String: (file: String, line: Int)] = [:]
 
     /// `openTexts` (relPath → text) overrides the disk content of open tabs.
     static func build(root: URL, mainFile: String, fallbackFile: String?, openTexts: [String: String]) -> ProjectIndex {
@@ -959,10 +969,15 @@ nonisolated struct ProjectIndex {
         let texFiles = ProjectFiles.collectFiles(root: root) { ["tex", "ltx", "sty", "cls"].contains(($0 as NSString).pathExtension.lowercased()) }
         var definitions = Set<DefinitionEntry>()
         var structures: [String: DocumentStructure] = [:]
+        var figureFiles = Set<String>()
         for file in texFiles {
             guard let text = content(file) else { continue }
             let structure = LatexStructure.parse(text)
             structures[file] = structure
+            if structure.sections.isEmpty,
+               text.range(of: #"\\begin\{(figure\*?|subfigure|wrapfigure|tikzpicture|circuitikz)\}"#, options: .regularExpression) != nil {
+                figureFiles.insert(file)
+            }
             for reference in structure.references where reference.kind == .label {
                 index.labels.append(LabelInfo(key: reference.key, file: file, line: reference.line))
             }
@@ -994,7 +1009,10 @@ nonisolated struct ProjectIndex {
                     index.outline.append(section)
                     sectionIndex += 1
                 } else {
-                    if let target = resolveInput(inputs[inputIndex].key, from: file) { visit(target) }
+                    if let target = resolveInput(inputs[inputIndex].key, from: file) {
+                        if figureFiles.contains(target) { index.figureIncludes[target] = (file, inputs[inputIndex].line) }
+                        visit(target)
+                    }
                     inputIndex += 1
                 }
             }
