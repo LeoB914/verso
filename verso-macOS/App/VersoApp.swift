@@ -81,7 +81,11 @@ struct VersoCommands: Commands {
             Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
             Divider()
-            Button("Save") { workspace?.saveActive() }
+            // Like Overleaf: saving also starts a compile.
+            Button("Save and Compile") {
+                workspace?.saveActive()
+                Task { await workspace?.compile() }
+            }
                 .keyboardShortcut("s")
                 .disabled(!hasEditor)
             Button("Save All") { workspace?.saveAll() }

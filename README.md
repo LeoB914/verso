@@ -99,6 +99,7 @@ notarized (see *Download*).
 | Shortcut     | Action                 | Shortcut      | Action               |
 | ------------ | ---------------------- | ------------- | -------------------- |
 | `⌘↩`         | Compile                | `⌘P`          | Go to file           |
+| `⌘S`         | Save and compile       | `⇧⌘S`         | Save all             |
 | `⌥⌘↩`        | Recompile from scratch | `⌘R`          | Go to section        |
 | `⌥⌘→`        | Jump to PDF (SyncTeX)  | `⇧⌘P`         | Command palette      |
 | `⇧⌘C`        | Insert citation        | `⇧⌘F`         | Search in project    |
