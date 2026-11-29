@@ -280,8 +280,10 @@ struct OutlinePanel: View {
     let workspace: Workspace
     @State private var filter = ""
 
-    private var sections: [SectionNode] {
-        filter.isEmpty ? workspace.outline : workspace.outline.filter { $0.title.localizedCaseInsensitiveContains(filter) }
+    /// Filtered results are a flat list; folding only applies to the full outline.
+    private var rows: [(node: SectionNode, hasChildren: Bool)] {
+        filter.isEmpty ? SectionNode.visible(workspace.outline, folded: workspace.foldedSections)
+            : workspace.outline.filter { $0.title.localizedCaseInsensitiveContains(filter) }.map { ($0, false) }
     }
 
     var body: some View {
@@ -294,28 +296,44 @@ struct OutlinePanel: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
             Divider()
-            if sections.isEmpty {
+            if rows.isEmpty {
                 Text(workspace.outline.isEmpty ? "No sections in the main document yet." : "No sections match.")
                     .font(.callout).foregroundStyle(.secondary).padding()
                 Spacer()
             } else {
                 let minLevel = workspace.outline.map(\.level).min() ?? 0
-                List(sections) { section in
-                    Button { workspace.jump(to: section.file, line: section.line) } label: {
-                        HStack(spacing: 6) {
-                            Text(section.title.isEmpty ? "(untitled)" : section.title)
-                                .font(.system(size: 12, weight: section.level - minLevel == 0 ? .semibold : .regular))
-                                .lineLimit(1)
-                            Spacer()
-                            if section.file != workspace.config.mainFile {
-                                Text((section.file as NSString).lastPathComponent)
-                                    .font(.system(size: 10)).foregroundStyle(.tertiary)
-                            }
+                List(rows, id: \.node.id) { section, hasChildren in
+                    HStack(spacing: 2) {
+                        Button {
+                            if workspace.foldedSections.remove(section.foldKey) == nil { workspace.foldedSections.insert(section.foldKey) }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(workspace.foldedSections.contains(section.foldKey) ? 0 : 90))
+                                .frame(width: 14, height: 16)
+                                .contentShape(Rectangle())
                         }
-                        .padding(.leading, CGFloat(section.level - minLevel) * 14)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .opacity(hasChildren ? 1 : 0)
+                        .disabled(!hasChildren)
+                        .help(workspace.foldedSections.contains(section.foldKey) ? "Expand" : "Collapse")
+                        Button { workspace.jump(to: section.file, line: section.line) } label: {
+                            HStack(spacing: 6) {
+                                Text(section.title.isEmpty ? "(untitled)" : section.title)
+                                    .font(.system(size: 12, weight: section.level - minLevel == 0 ? .semibold : .regular))
+                                    .lineLimit(1)
+                                Spacer()
+                                if section.file != workspace.config.mainFile {
+                                    Text((section.file as NSString).lastPathComponent)
+                                        .font(.system(size: 10)).foregroundStyle(.tertiary)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    .padding(.leading, CGFloat(section.level - minLevel) * 14)
                 }
                 .listStyle(.sidebar)
                 .scrollContentBackground(.hidden)

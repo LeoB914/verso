@@ -121,6 +121,8 @@ final class Workspace {
     var pdfVisible = true { didSet { persistUIState() } }
     var problemsVisible = false { didSet { persistUIState() } }
     var sidebarTab: SidebarTab = .files
+    /// Outline sections whose subsections are hidden (`SectionNode.foldKey`).
+    var foldedSections: Set<String> = []
 
     // Compile
     var compileState: CompileState = .idle

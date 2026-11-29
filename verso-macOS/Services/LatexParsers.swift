@@ -342,6 +342,24 @@ nonisolated struct SectionNode: Identifiable, Hashable {
     var line: Int
     var file: String = ""
     var id: String { "\(file):\(position)" }
+    /// Survives edits above the heading, unlike `id`, so a folded section stays folded.
+    var foldKey: String { "\(file)|\(level)|\(title)" }
+
+    /// The outline without the subsections of folded sections; `hasChildren` marks foldable rows.
+    static func visible(_ sections: [SectionNode], folded: Set<String>) -> [(node: SectionNode, hasChildren: Bool)] {
+        var result: [(node: SectionNode, hasChildren: Bool)] = []
+        var hiddenBelow: Int?
+        for (index, section) in sections.enumerated() {
+            if let level = hiddenBelow {
+                if section.level > level { continue }
+                hiddenBelow = nil
+            }
+            let hasChildren = index + 1 < sections.count && sections[index + 1].level > section.level
+            result.append((section, hasChildren))
+            if hasChildren && folded.contains(section.foldKey) { hiddenBelow = section.level }
+        }
+        return result
+    }
 }
 
 nonisolated enum ReferenceKind {
