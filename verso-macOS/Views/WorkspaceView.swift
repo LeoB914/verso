@@ -28,6 +28,10 @@ struct WorkspaceView: View {
         }
     }
 
+    private var compiler: Binding<Compiler> {
+        Binding(get: { workspace.config.compiler }, set: { workspace.setCompiler($0) })
+    }
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
@@ -50,7 +54,7 @@ struct WorkspaceView: View {
             .padding(.horizontal, 8)
         }
         ToolbarItem(placement: .primaryAction) {
-            Picker("Compiler", selection: Binding(get: { workspace.config.compiler }, set: { workspace.setCompiler($0) })) {
+            Picker("Compiler", selection: compiler) {
                 ForEach(Compiler.allCases) { Text($0.displayName).tag($0) }
             }
             .pickerStyle(.menu)
@@ -84,7 +88,7 @@ struct WorkspaceView: View {
                     Button("Recompile from Scratch (clears the build directory)") { workspace.cleanBuild() }
                     Divider()
                     // Also here: the toolbar picker moves into the overflow menu in narrow windows.
-                    Picker("TeX Engine", selection: Binding(get: { workspace.config.compiler }, set: { workspace.setCompiler($0) })) {
+                    Picker("TeX Engine", selection: compiler) {
                         ForEach(Compiler.allCases) { Text($0.displayName).tag($0) }
                     }
                     .pickerStyle(.inline)
