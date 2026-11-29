@@ -670,9 +670,41 @@ nonisolated enum BibParser {
     }
 
     static func cleanValue(_ value: String, keepBraces: Bool = false) -> String {
-        (keepBraces ? value : value.replacingOccurrences(of: "[{}]", with: "", options: .regularExpression))
+        let decoded = decodeAccents(value)
+        return (keepBraces ? decoded : decoded.replacingOccurrences(of: "[{}]", with: "", options: .regularExpression))
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
+    }
+
+    // Accents and special letters as BibTeX exports write them: M{\"u}ller, \'{e}, \c{c}, Stra\ss e.
+    // shortcut: the common accents only, no math or \textXXX commands; extend the tables if a name shows raw.
+    private static let accentCommand = NSRegularExpression(
+        #"\\(["'`^~=.]|[cvuHr](?=[\s{]))\s*(?:\{(\\i|[A-Za-z])\}|(\\i|[A-Za-z]))"#)
+    private static let combiningMark = ["\"": "\u{308}", "'": "\u{301}", "`": "\u{300}", "^": "\u{302}", "~": "\u{303}",
+                                        "=": "\u{304}", ".": "\u{307}", "c": "\u{327}", "v": "\u{30C}", "u": "\u{306}",
+                                        "H": "\u{30B}", "r": "\u{30A}"]
+    private static let letterCommand = NSRegularExpression(#"\\(ss|ae|AE|oe|OE|aa|AA|o|O|l|L)(?![A-Za-z]) *"#)
+    private static let letter = ["ss": "ß", "ae": "æ", "AE": "Æ", "oe": "œ", "OE": "Œ", "aa": "å", "AA": "Å",
+                                 "o": "ø", "O": "Ø", "l": "ł", "L": "Ł"]
+
+    private static func decodeAccents(_ value: String) -> String {
+        guard value.contains("\\") else { return value }
+        let accented = replace(accentCommand, in: value) { g in
+            let base = g[2] + g[3]
+            return (base == "\\i" ? "i" : base) + (combiningMark[g[1]] ?? "")
+        }
+        return replace(letterCommand, in: accented) { letter[$0[1]] ?? $0[0] }.precomposedStringWithCanonicalMapping
+    }
+
+    private static func replace(_ regex: NSRegularExpression, in text: String, _ transform: ([String]) -> String) -> String {
+        let result = NSMutableString(string: text)
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: result.length)).reversed() {
+            let groups = (0..<match.numberOfRanges).map {
+                match.range(at: $0).location == NSNotFound ? "" : result.substring(with: match.range(at: $0))
+            }
+            result.replaceCharacters(in: match.range, with: transform(groups))
+        }
+        return result as String
     }
 
     /// `knuth1984texbook` style key.

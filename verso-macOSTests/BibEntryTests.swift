@@ -16,7 +16,13 @@ struct BibEntryTests {
     @Test func keepsCorporateAuthorsWhole() {
         let entry = BibParser.parse("@report{who, author = {{World Health Organization} and Doe, J{\\'a}ne}, year = 2022}")[0]
         #expect(entry.summary == "World Health Organization & Doe (2022)")
-        #expect(entry.author == "World Health Organization and Doe, J\\'ane")
+        #expect(entry.author == "World Health Organization and Doe, Jáne")
+    }
+
+    @Test func decodesLatexAccents() {
+        let entry = BibParser.parse(#"@book{m, author = {M{\"u}ller, Hans}, title = {\'{E}t\'e in Stra\ss e {\o}st, \c{C}a\u{g}lar, \'{\i}, \cite{x}}, year = 2020}"#)[0]
+        #expect(entry.summary == "Müller (2020)")
+        #expect(entry.title == #"Été in Straße øst, Çağlar, í, \citex"#)
     }
 
     @Test func fallsBackToTitleThenKey() {
