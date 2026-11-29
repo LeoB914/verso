@@ -11,7 +11,12 @@ struct BibEntryTests {
         #expect(summary(["author": "Knuth, Donald and Lamport, Leslie", "year": "1986"]) == "Knuth & Lamport (1986)")
         #expect(summary(["author": "A, X and B, Y and C, Z", "date": "2020-05-01"]) == "A et al. (2020)")
         #expect(summary(["author": "Doe, Jane and others", "year": "2021"]) == "Doe et al. (2021)")
-        #expect(summary(["author": "{World Health Organization}", "year": "2022"]) == "World Health Organization (2022)")
+    }
+
+    @Test func keepsCorporateAuthorsWhole() {
+        let entry = BibParser.parse("@report{who, author = {{World Health Organization} and Doe, J{\\'a}ne}, year = 2022}")[0]
+        #expect(entry.summary == "World Health Organization & Doe (2022)")
+        #expect(entry.author == "World Health Organization and Doe, J\\'ane")
     }
 
     @Test func fallsBackToTitleThenKey() {

@@ -559,15 +559,17 @@ nonisolated struct BibEntry: Identifiable, Hashable {
     var file: String = ""
     var id: String { "\(file)#\(key)#\(line)" }
 
-    var author: String { fields["author"] ?? fields["editor"] ?? "" }
+    /// Raw names: `author`/`editor` keep their braces so `{World Health Organization}` stays one name.
+    private var names: String { fields["author"] ?? fields["editor"] ?? "" }
+    var author: String { names.replacingOccurrences(of: "[{}]", with: "", options: .regularExpression) }
     var title: String { fields["title"] ?? "" }
     var year: String { fields["year"] ?? String((fields["date"] ?? "").prefix(4)) }
 
     /// "Knuth (1984)": author and year like the citation itself; title only as a fallback.
     var summary: String {
         var prefix: [String] = []
-        if !author.isEmpty {
-            let names = author.components(separatedBy: " and ").filter { $0.trimmingCharacters(in: .whitespaces) != "others" }
+        if !names.isEmpty {
+            let names = self.names.components(separatedBy: " and ").filter { $0.trimmingCharacters(in: .whitespaces) != "others" }
             let last = names.map { raw -> String in
                 let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 // "{World Health Organization}" is one corporate name; "Knuth, Donald" or "Donald Knuth" → Knuth.
@@ -576,7 +578,7 @@ nonisolated struct BibEntry: Identifiable, Hashable {
                 return family.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "")
                     .trimmingCharacters(in: .whitespaces)
             }
-            let etAl = names.count > 2 || author.range(of: #"\band\s+others\b"#, options: .regularExpression) != nil
+            let etAl = names.count > 2 || self.names.range(of: #"\band\s+others\b"#, options: .regularExpression) != nil
             if let first = last.first { prefix.append(etAl ? "\(first) et al." : last.joined(separator: " & ")) }
         }
         if !year.isEmpty { prefix.append("(\(year))") }
@@ -658,7 +660,7 @@ nonisolated enum BibParser {
                     value = string(start, end)
                     cursor = end
                 }
-                fields[name] = cleanValue(value)
+                fields[name] = cleanValue(value, keepBraces: name == "author" || name == "editor")
                 if let next = firstIndex(of: comma, from: cursor, before: groupEnd) { cursor = next + 1 } else { cursor = groupEnd }
             }
             entries.append(BibEntry(type: type, key: key, fields: fields, line: line, file: file))
@@ -667,8 +669,8 @@ nonisolated enum BibParser {
         return entries
     }
 
-    static func cleanValue(_ value: String) -> String {
-        value.replacingOccurrences(of: "[{}]", with: "", options: .regularExpression)
+    static func cleanValue(_ value: String, keepBraces: Bool = false) -> String {
+        (keepBraces ? value : value.replacingOccurrences(of: "[{}]", with: "", options: .regularExpression))
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
     }
