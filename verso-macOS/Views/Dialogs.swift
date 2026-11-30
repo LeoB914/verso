@@ -21,7 +21,7 @@ struct CommandPalette: View {
     private var items: [PaletteItem] {
         switch mode {
         case .files:
-            return ProjectFiles.collectFiles(root: workspace.root) { _ in true }.map { path in
+            return workspace.tree.files { _ in true }.map { path in
                 PaletteItem(id: path, title: (path as NSString).lastPathComponent, detail: path, symbol: FileIcon.symbol(for: path)) {
                     workspace.openFile(path)
                 }
@@ -555,7 +555,7 @@ struct SettingsView: View {
                             get: { workspace.config.shellEscape },
                             set: { workspace.config.shellEscape = $0; workspace.saveConfig() }))
                         Picker("Main file", selection: Binding(get: { workspace.config.mainFile }, set: { workspace.setMainFile($0) })) {
-                            ForEach(ProjectFiles.collectFiles(root: workspace.root) { $0.hasSuffix(".tex") }, id: \.self) { Text($0).tag($0) }
+                            ForEach(workspace.tree.files { $0.hasSuffix(".tex") }, id: \.self) { Text($0).tag($0) }
                         }
                     }
                 }

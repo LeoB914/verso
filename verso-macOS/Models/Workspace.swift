@@ -866,35 +866,33 @@ final class Workspace {
             if filtered.count == 1, filtered[0].label == prefix, filtered[0].insert == prefix { return nil }
             return CompletionResult(from: location - (match as NSString).length, items: Array(filtered.prefix(200)))
         }
-        func lastGroup(_ pattern: String) -> String? {
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let groups = regex.groups(in: before) else { return nil }
-            return groups[1]
+        func lastGroup(_ regex: NSRegularExpression) -> String? {
+            regex.groups(in: before)?[1]
         }
+        // Everything below completes a command or its argument.
+        guard before.contains("\\") else { return nil }
 
-        if let partial = lastGroup(#"\\(?:begin|end)\{([^}]*)$"#) {
+        if let partial = lastGroup(Completion.environment) {
             let user = definitions.filter { $0.kind == .environment }
                 .map { CompletionItem(label: $0.name, detail: "user-defined", insert: $0.name, kind: .environment) }
-            let builtIn = LatexData.environments.map { CompletionItem(label: $0.label, detail: $0.detail, insert: $0.label, kind: .environment) }
-            return result(partial, user + builtIn, prefix: partial)
+            return result(partial, user + Completion.environments, prefix: partial)
         }
-        if let partial = lastGroup(#"\\(?:ref|eqref|autoref|cref|Cref|pageref|vref|nameref)\{([^}]*)$"#) {
+        if let partial = lastGroup(Completion.reference) {
             let items = labels.map { CompletionItem(label: $0.key, detail: "\($0.file):\($0.line)", insert: $0.key, kind: .label) }
             return result(partial, items, prefix: partial)
         }
-        if let inside = lastGroup(#"\\[a-zA-Z]*cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{([^}]*)$"#) {
+        if let inside = lastGroup(Completion.citation) {
             let partial = inside.components(separatedBy: ",").last?.trimmingCharacters(in: .whitespaces) ?? ""
             let items = bibEntries.map { CompletionItem(label: $0.key, detail: String($0.summary.prefix(80)), insert: $0.key, kind: .citation) }
             return result(partial, items, prefix: partial)
         }
-        if let partial = lastGroup(#"\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{(?:[^}]*,)?([^},]*)$"#) {
-            let items = LatexData.packages.map { CompletionItem(label: $0, detail: "package", insert: $0, kind: .package) }
-            return result(partial, items, prefix: partial)
+        if let partial = lastGroup(Completion.package) {
+            return result(partial, Completion.packages, prefix: partial)
         }
-        if let partial = lastGroup(#"\\(?:input|include|subfile|includegraphics|addbibresource|bibliography)(?:\[[^\]]*\])?\{([^}]*)$"#) {
+        if let partial = lastGroup(Completion.file) {
             let graphics = before.range(of: #"\\includegraphics(?:\[[^\]]*\])?\{[^}]*$"#, options: .regularExpression) != nil
             let bib = before.range(of: #"\\(?:addbibresource|bibliography)\{[^}]*$"#, options: .regularExpression) != nil
-            let files = ProjectFiles.collectFiles(root: root) { name in
+            let files = tree.files { name in
                 let ext = (name as NSString).pathExtension.lowercased()
                 if graphics { return FileKind.imageExtensions.contains(ext) || ext == "pdf" }
                 if bib { return ext == "bib" }
@@ -907,7 +905,7 @@ final class Workspace {
             }
             return result(partial, items, prefix: partial)
         }
-        if let command = lastGroup(#"(\\[a-zA-Z]*)$"#) {
+        if let command = lastGroup(Completion.command) {
             // A bare backslash only completes once a letter follows.
             guard command.count >= 2 else { return nil }
             let user = definitions.filter { $0.kind != .environment }.map { definition -> CompletionItem in
@@ -916,10 +914,7 @@ final class Workspace {
                                       detail: "user-defined" + (definition.argCount > 0 ? ", \(definition.argCount) arg\(definition.argCount == 1 ? "" : "s")" : ""),
                                       insert: "\\" + definition.name + args, kind: .user)
             }
-            let builtIn = LatexData.commands.map {
-                CompletionItem(label: $0.label, detail: $0.detail, insert: $0.apply ?? $0.label, kind: .command)
-            }
-            return result(command, user + builtIn, prefix: command)
+            return result(command, user + Completion.commands, prefix: command)
         }
         return nil
     }
@@ -1032,5 +1027,23 @@ nonisolated struct ProjectIndex {
             if let text = content(file) { index.bibEntries += BibParser.parse(text, file: file) }
         }
         return index
+    }
+}
+
+/// Completion patterns and built-in candidates, built once instead of on every keystroke.
+private enum Completion {
+    static let environment = NSRegularExpression(#"\\(?:begin|end)\{([^}]*)$"#)
+    static let reference = NSRegularExpression(#"\\(?:ref|eqref|autoref|cref|Cref|pageref|vref|nameref)\{([^}]*)$"#)
+    static let citation = NSRegularExpression(#"\\[a-zA-Z]*cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{([^}]*)$"#)
+    static let package = NSRegularExpression(#"\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{(?:[^}]*,)?([^},]*)$"#)
+    static let file = NSRegularExpression(#"\\(?:input|include|subfile|includegraphics|addbibresource|bibliography)(?:\[[^\]]*\])?\{([^}]*)$"#)
+    static let command = NSRegularExpression(#"(\\[a-zA-Z]*)$"#)
+
+    static let environments = LatexData.environments.map {
+        CompletionItem(label: $0.label, detail: $0.detail, insert: $0.label, kind: .environment)
+    }
+    static let packages = LatexData.packages.map { CompletionItem(label: $0, detail: "package", insert: $0, kind: .package) }
+    static let commands = LatexData.commands.map {
+        CompletionItem(label: $0.label, detail: $0.detail, insert: $0.apply ?? $0.label, kind: .command)
     }
 }

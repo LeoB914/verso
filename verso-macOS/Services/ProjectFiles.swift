@@ -11,6 +11,19 @@ nonisolated struct FileNode: Identifiable, Hashable {
 
     var id: String { relPath.isEmpty ? "/" : relPath }
     var fileExtension: String { (name as NSString).pathExtension.lowercased() }
+
+    /// Relative paths of the files below this node whose name matches `filter`, sorted.
+    /// Views and completion use this instead of walking the disk again.
+    func files(matching filter: (String) -> Bool) -> [String] {
+        var result: [String] = []
+        func walk(_ node: FileNode) {
+            for child in node.children ?? [] {
+                if child.isDirectory { walk(child) } else if filter(child.name) { result.append(child.relPath) }
+            }
+        }
+        walk(self)
+        return result.sorted()
+    }
 }
 
 nonisolated enum FileKind {

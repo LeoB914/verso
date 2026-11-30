@@ -479,7 +479,7 @@ struct SearchPanel: View {
         }
         searched = true
         var found: [SearchResult] = []
-        let files = ProjectFiles.collectFiles(root: workspace.root) { ProjectFiles.searchableExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
+        let files = workspace.tree.files { ProjectFiles.searchableExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
         for file in files {
             guard let text = workspace.content(of: file) else { continue }
             for (index, line) in text.components(separatedBy: "\n").enumerated() {

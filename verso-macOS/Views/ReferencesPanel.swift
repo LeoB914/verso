@@ -93,7 +93,7 @@ private struct AddBibEntry: View {
     @State private var targetFile = ""
 
     private var bibFiles: [String] {
-        ProjectFiles.collectFiles(root: workspace.root) { $0.lowercased().hasSuffix(".bib") }
+        workspace.tree.files { $0.lowercased().hasSuffix(".bib") }
     }
 
     var body: some View {
@@ -211,7 +211,7 @@ private struct BibReport: View {
 
     private func citedKeys() -> Set<String> {
         var keys = Set<String>()
-        let files = ProjectFiles.collectFiles(root: workspace.root) { $0.lowercased().hasSuffix(".tex") }
+        let files = workspace.tree.files { $0.lowercased().hasSuffix(".tex") }
         for file in files {
             guard let text = workspace.content(of: file) else { continue }
             for reference in LatexStructure.parse(text).references where reference.kind == .cite && reference.key != "*" {
