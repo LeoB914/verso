@@ -59,3 +59,20 @@ struct FileParseCacheTests {
             .outline.map(\.title) == ["New one"])
     }
 }
+
+struct SnapshotTests {
+    @Test func compileSnapshotsOnlyRecordChanges() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("main.tex", "Hallo\n")
+        try Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3]).write(to: folder.url.appendingPathComponent("figure.png"))
+        let first = try #require(HistoryStore.create(root: folder.url, reason: "Compiled"))
+        let second = try #require(HistoryStore.create(root: folder.url, reason: "Compiled"))
+        #expect(first.id == second.id)
+        #expect(first.images?["figure.png"] != nil)
+
+        try folder.write("main.tex", "Hallo Welt\n")
+        let third = try #require(HistoryStore.create(root: folder.url, reason: "Compiled"))
+        #expect(third.id != first.id && third.images == first.images)
+        #expect(HistoryStore.contents(root: folder.url, snapshot: third)["main.tex"] == "Hallo Welt\n")
+    }
+}
