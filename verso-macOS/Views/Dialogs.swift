@@ -483,9 +483,11 @@ struct TableSheet: View {
 struct SettingsView: View {
     @Bindable private var settings = AppSettings.shared
     @Bindable private var model = AppModel.shared
+    @AppStorage(SettingsView.tabKey) private var tab = "general"
+    static let tabKey = "settingsTab"
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             Form {
                 Toggle("Save automatically", isOn: $settings.autosaveEnabled)
                 Stepper("Autosave delay: \(settings.autosaveDelayMs) ms", value: $settings.autosaveDelayMs, in: 200...30_000, step: 100)
@@ -513,6 +515,7 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("General", systemImage: "gearshape") }
+            .tag("general")
 
             Form {
                 Picker("Font", selection: $settings.editorFontName) {
@@ -534,6 +537,7 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("Editor", systemImage: "character.cursor.ibeam") }
+            .tag("editor")
 
             Form {
                 Picker("Default compiler for new projects", selection: $settings.defaultCompiler) {
@@ -544,6 +548,9 @@ struct SettingsView: View {
                 Toggle("Enable shell escape for new projects", isOn: $settings.shellEscapeDefault)
                 if let workspace = model.workspace {
                     Section("Current project: \(workspace.name)") {
+                        Picker("TeX engine", selection: Binding(get: { workspace.config.compiler }, set: { workspace.setCompiler($0) })) {
+                            ForEach(Compiler.allCases) { Text($0.displayName).tag($0) }
+                        }
                         Toggle("Shell escape (-shell-escape, needed by minted)", isOn: Binding(
                             get: { workspace.config.shellEscape },
                             set: { workspace.config.shellEscape = $0; workspace.saveConfig() }))
@@ -572,6 +579,7 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("Compiler", systemImage: "hammer") }
+            .tag("compiler")
         }
         .frame(width: 560, height: 520)
     }

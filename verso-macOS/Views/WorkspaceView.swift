@@ -6,6 +6,7 @@ struct WorkspaceView: View {
     @Bindable var workspace: Workspace
     private let settings = AppSettings.shared
     private var model: AppModel { AppModel.shared }
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,10 +30,6 @@ struct WorkspaceView: View {
         }
     }
 
-    private var compiler: Binding<Compiler> {
-        Binding(get: { workspace.config.compiler }, set: { workspace.setCompiler($0) })
-    }
-
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
@@ -53,15 +50,6 @@ struct WorkspaceView: View {
             }
             .fixedSize()
             .padding(.horizontal, 8)
-        }
-        ToolbarItem(placement: .primaryAction) {
-            Picker("Compiler", selection: compiler) {
-                ForEach(Compiler.allCases) { Text($0.displayName).tag($0) }
-            }
-            .pickerStyle(.menu)
-            .fixedSize()
-            .padding(.horizontal, 4)
-            .help("TeX engine used by latexmk")
         }
         ToolbarItem(placement: .primaryAction) {
             Toggle(isOn: Binding(get: { workspace.config.autoCompile }, set: { workspace.setAutoCompile($0) })) {
@@ -88,11 +76,10 @@ struct WorkspaceView: View {
                     Button("Compile") { Task { await workspace.compile() } }
                     Button("Recompile from Scratch (clears the build directory)") { workspace.cleanBuild() }
                     Divider()
-                    // Also here: the toolbar picker moves into the overflow menu in narrow windows.
-                    Picker("TeX Engine", selection: compiler) {
-                        ForEach(Compiler.allCases) { Text($0.displayName).tag($0) }
+                    Button("TeX Engine: \(workspace.config.compiler.displayName)…") {
+                        UserDefaults.standard.set("compiler", forKey: SettingsView.tabKey)
+                        openSettings()
                     }
-                    .pickerStyle(.inline)
                     Divider()
                     Button("Show Build Folder in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([workspace.buildDirectory])
