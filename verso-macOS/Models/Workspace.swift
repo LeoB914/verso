@@ -446,24 +446,37 @@ final class Workspace {
     }
 
     func rename(_ relPath: String, to newName: String) {
-        guard !newName.isEmpty, !newName.contains("/"), let from = url(for: relPath) else { return }
+        guard !newName.isEmpty, !newName.contains("/") else { return }
         let parent = (relPath as NSString).deletingLastPathComponent
-        let newRel = parent.isEmpty ? newName : "\(parent)/\(newName)"
-        guard let to = url(for: newRel) else { return }
+        move(relPath, to: parent.isEmpty ? newName : "\(parent)/\(newName)")
+    }
+
+    /// Move a file or folder into another folder ("" = project root), keeping its name.
+    func move(_ relPath: String, into folder: String) {
+        let name = (relPath as NSString).lastPathComponent
+        let newRel = folder.isEmpty ? name : "\(folder)/\(name)"
+        // Nothing to do in place, and a folder cannot go into itself.
+        guard newRel != relPath, folder != relPath, !folder.hasPrefix(relPath + "/") else { return }
+        if let target = url(for: newRel), FileManager.default.fileExists(atPath: target.path) {
+            app.showError("\"\(name)\" already exists in \(folder.isEmpty ? "the project folder" : folder).")
+            return
+        }
+        move(relPath, to: newRel)
+    }
+
+    /// Rename or move on disk (never overwrites) and carry open tabs and the main file along.
+    private func move(_ relPath: String, to newRel: String) {
+        guard let from = url(for: relPath), let to = url(for: newRel) else { return }
+        func moved(_ path: String) -> String? {
+            if path == relPath { return newRel }
+            return path.hasPrefix(relPath + "/") ? newRel + path.dropFirst(relPath.count) : nil
+        }
         do {
             saveAll()
             try FileManager.default.moveItem(at: from, to: to)
-            for document in documents {
-                if document.relPath == relPath { document.relPath = newRel }
-                else if document.relPath.hasPrefix(relPath + "/") {
-                    document.relPath = newRel + document.relPath.dropFirst(relPath.count)
-                }
-            }
-            if let active = activePath {
-                if active == relPath { activePath = newRel }
-                else if active.hasPrefix(relPath + "/") { activePath = newRel + active.dropFirst(relPath.count) }
-            }
-            if config.mainFile == relPath { setMainFile(newRel) }
+            for document in documents { if let path = moved(document.relPath) { document.relPath = path } }
+            if let active = activePath, let path = moved(active) { activePath = path }
+            if let main = moved(config.mainFile) { setMainFile(main) }
             refreshTree()
             persistUIState()
         } catch {

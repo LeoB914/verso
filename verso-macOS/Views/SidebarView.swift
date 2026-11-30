@@ -77,6 +77,8 @@ struct FileTreePanel: View {
     @State private var selection: String?
     @State private var expanded: Set<String> = []
     @State private var dropTargeted = false
+    /// Folder under the mouse while something is dragged over a row.
+    @State private var dropFolder: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,11 +93,17 @@ struct FileTreePanel: View {
             List(selection: $selection) {
                 FileTreeRows(nodes: (workspace.tree.children ?? []).filter { !Self.agentFiles.contains($0.relPath) },
                              expanded: $expanded) { node in
-                    FileRow(node: node, isMain: node.relPath == workspace.config.mainFile)
+                    let folder = node.isDirectory ? node.relPath : (node.relPath as NSString).deletingLastPathComponent
+                    FileRow(node: node, isMain: node.relPath == workspace.config.mainFile,
+                            isDropTarget: node.isDirectory && dropFolder == node.relPath)
                         .tag(node.relPath)
                         .contextMenu { menu(for: node) }
-                        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                            drop(providers, into: node.isDirectory ? node.relPath : (node.relPath as NSString).deletingLastPathComponent)
+                        // As a file URL: moves inside the tree, copies when dropped in Finder.
+                        .onDrag { workspace.url(for: node.relPath).flatMap(NSItemProvider.init(contentsOf:)) ?? NSItemProvider() }
+                        .onDrop(of: [.fileURL], isTargeted: Binding(
+                            get: { dropFolder == folder },
+                            set: { if $0 { dropFolder = folder } else if dropFolder == folder { dropFolder = nil } })) { providers in
+                            drop(providers, into: folder)
                         }
                 }
             }
@@ -180,6 +188,15 @@ struct FileTreePanel: View {
                 workspace.rename(node.relPath, to: name)
             }
         }
+        Menu("Move To") {
+            Button("Project Folder") { workspace.move(node.relPath, into: "") }
+                .disabled(!node.relPath.contains("/"))
+            Divider()
+            ForEach(folders(in: workspace.tree).filter { $0 != node.relPath && !$0.hasPrefix(node.relPath + "/") }, id: \.self) { folder in
+                Button(folder) { workspace.move(node.relPath, into: folder) }
+                    .disabled((node.relPath as NSString).deletingLastPathComponent == folder)
+            }
+        }
         Button("Copy Path") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(node.relPath, forType: .string)
@@ -187,6 +204,10 @@ struct FileTreePanel: View {
         Button("Reveal in Finder") { workspace.reveal(node.relPath) }
         Divider()
         Button("Move to Trash", role: .destructive) { workspace.trash(node.relPath) }
+    }
+
+    private func folders(in node: FileNode) -> [String] {
+        (node.children ?? []).filter(\.isDirectory).flatMap { [$0.relPath] + folders(in: $0) }
     }
 
     private func newFile(in directory: String) {
@@ -221,10 +242,20 @@ struct FileTreePanel: View {
             }
         }
         group.notify(queue: .main) {
-            let rootPath = workspace.root.standardizedFileURL.path + "/"
-            // Ignore drags that originate inside the project itself.
-            let external = urls.filter { !$0.standardizedFileURL.path.hasPrefix(rootPath) }
+            dropFolder = nil
+            let rootPath = workspace.root.resolvingSymlinksInPath().path + "/"
+            var external: [URL] = []
+            for url in urls {
+                let path = url.resolvingSymlinksInPath().path
+                // Items from the project itself are moved; everything else is copied in.
+                if path.hasPrefix(rootPath) {
+                    workspace.move(String(path.dropFirst(rootPath.count)), into: directory)
+                } else {
+                    external.append(url)
+                }
+            }
             if !external.isEmpty { workspace.importFiles(external, into: directory) }
+            if !directory.isEmpty { expanded.insert(directory) }
         }
         return true
     }
@@ -254,6 +285,7 @@ private struct FileTreeRows<Row: View>: View {
 private struct FileRow: View {
     let node: FileNode
     let isMain: Bool
+    var isDropTarget = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -271,6 +303,7 @@ private struct FileRow: View {
                     .background(Color.accentColor, in: Capsule())
             }
         }
+        .background(isDropTarget ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 4))
     }
 }
 

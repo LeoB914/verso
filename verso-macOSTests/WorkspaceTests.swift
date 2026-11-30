@@ -144,3 +144,27 @@ struct LegacyMigrationTests {
         #expect(ProjectConfig.read(root: folder.url)?.mainFile == "new.tex")
     }
 }
+
+@MainActor
+struct MoveFileTests {
+    @Test func movingCarriesTabsAndTheMainFileAlong() throws {
+        let folder = try TemporaryFolder()
+        try folder.write(".verso/project.json", #"{"mainFile":"src/main.tex"}"#)
+        try folder.write("src/main.tex", "\\documentclass{article}\n")
+        try folder.write("src/chapter.tex", "x\n")
+        try FileManager.default.createDirectory(at: folder.url.appendingPathComponent("thesis"), withIntermediateDirectories: true)
+        let workspace = try Workspace(root: folder.url)
+        workspace.openFile("src/chapter.tex")
+
+        workspace.move("src", into: "thesis")
+        #expect(FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("thesis/src/chapter.tex").path))
+        #expect(workspace.config.mainFile == "thesis/src/main.tex")
+        #expect(workspace.activePath == "thesis/src/chapter.tex")
+
+        workspace.move("thesis/src/chapter.tex", into: "")
+        #expect(workspace.documents.map(\.relPath) == ["chapter.tex"])
+        // A folder never moves into itself.
+        workspace.move("thesis", into: "thesis/src")
+        #expect(FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("thesis/src/main.tex").path))
+    }
+}
