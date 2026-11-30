@@ -1,6 +1,5 @@
 import PDFKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct WorkspaceView: View {
     @Bindable var workspace: Workspace
@@ -216,22 +215,6 @@ private struct ResizeCursorArea: NSViewRepresentable {
     }
 }
 
-/// Reorders tabs live while one is dragged across the others.
-private struct TabDropDelegate: DropDelegate {
-    let target: String
-    @Binding var dragged: String?
-    let workspace: Workspace
-
-    func dropEntered(info: DropInfo) {
-        if let dragged, dragged != target { workspace.moveTab(dragged, to: target) }
-    }
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-    func performDrop(info: DropInfo) -> Bool {
-        dragged = nil
-        return true
-    }
-}
-
 /// Calls `action` on a middle click and lets every other click through to SwiftUI.
 private struct MiddleClickArea: NSViewRepresentable {
     let action: () -> Void
@@ -365,22 +348,39 @@ private struct PDFPreview: NSViewRepresentable {
 
 struct TabsBar: View {
     @Bindable var workspace: Workspace
+    /// Tab being dragged and the horizontal mouse travel since the drag started.
     @State private var dragged: String?
+    @State private var translation: CGFloat = 0
+    /// Offset that eases the dropped tab into its new slot.
+    @State private var settle: CGFloat = 0
+    @State private var widths: [String: CGFloat] = [:]
 
     var body: some View {
+        let order = workspace.documents.map(\.relPath)
+        let target = dropIndex(order)
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 0) {
-                ForEach(workspace.documents) { document in
+                ForEach(Array(workspace.documents.enumerated()), id: \.element.id) { index, document in
+                    let isDragged = document.relPath == dragged
                     TabItem(document: document, active: document.relPath == workspace.activePath,
                             isMain: document.relPath == workspace.config.mainFile,
                             select: { workspace.activate(document.relPath) },
                             close: { workspace.closeTab(document.relPath) })
                         .overlay(MiddleClickArea { workspace.closeTab(document.relPath) })
-                        .onDrag {
-                            dragged = document.relPath
-                            return NSItemProvider(object: document.relPath as NSString)
-                        }
-                        .onDrop(of: [.text], delegate: TabDropDelegate(target: document.relPath, dragged: $dragged, workspace: workspace))
+                        .onGeometryChange(for: CGFloat.self, of: \.size.width) { widths[document.relPath] = $0 }
+                        .offset(x: isDragged ? translation + settle : shift(index, order: order, target: target))
+                        .zIndex(isDragged ? 1 : 0)
+                        .animation(isDragged ? nil : .easeOut(duration: 0.16), value: target)
+                        .gesture(DragGesture(minimumDistance: 4)
+                            .onChanged { drag in
+                                if dragged != document.relPath {
+                                    workspace.activate(document.relPath)
+                                    dragged = document.relPath
+                                    settle = 0
+                                }
+                                translation = drag.translation.width
+                            }
+                            .onEnded { _ in drop(order) })
                         .contextMenu {
                             Button("Close") { workspace.closeTab(document.relPath) }
                             Button("Close Other Tabs") { workspace.closeOtherTabs(document.relPath) }
@@ -395,6 +395,48 @@ struct TabsBar: View {
         }
         .frame(height: 32)
         .background(.background.secondary)
+    }
+
+    private func x(of index: Int, in order: [String]) -> CGFloat {
+        order[..<index].reduce(0) { $0 + (widths[$1] ?? 0) }
+    }
+
+    /// Index the dragged tab would take if dropped now: the number of other tabs whose
+    /// middle lies left of the dragged tab's middle.
+    private func dropIndex(_ order: [String]) -> Int? {
+        guard let dragged, let from = order.firstIndex(of: dragged) else { return nil }
+        let center = x(of: from, in: order) + (widths[dragged] ?? 0) / 2 + translation
+        var count = 0
+        for (index, path) in order.enumerated() where index != from {
+            if x(of: index, in: order) + (widths[path] ?? 0) / 2 < center { count += 1 }
+        }
+        return count
+    }
+
+    /// Other tabs slide aside by the dragged tab's width to open its future slot.
+    private func shift(_ index: Int, order: [String], target: Int?) -> CGFloat {
+        guard let dragged, let target, let from = order.firstIndex(of: dragged) else { return 0 }
+        let width = widths[dragged] ?? 0
+        if index > from && index <= target { return -width }
+        if index < from && index >= target { return width }
+        return 0
+    }
+
+    private func drop(_ order: [String]) {
+        guard let dragged, let from = order.firstIndex(of: dragged), let target = dropIndex(order) else { return }
+        var others = order
+        others.remove(at: from)
+        // Where the tab is on screen, relative to its new slot: start the settle animation there.
+        let visible = x(of: from, in: order) + translation - x(of: target, in: others)
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            workspace.moveTab(dragged, to: target)
+            self.dragged = nil
+            translation = 0
+            settle = visible
+        }
+        withAnimation(.easeOut(duration: 0.16)) { settle = 0 }
     }
 }
 

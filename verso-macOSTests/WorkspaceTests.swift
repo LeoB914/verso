@@ -59,10 +59,12 @@ struct WorkspaceTests {
         let (folder, workspace) = try makeProject()
         for name in ["a.tex", "b.tex"] { try folder.write(name, "") }
         for name in ["main.tex", "a.tex", "b.tex"] { workspace.openFile(name) }
-        workspace.moveTab("main.tex", to: "b.tex")
+        workspace.moveTab("main.tex", to: 2)
         #expect(workspace.documents.map(\.relPath) == ["a.tex", "b.tex", "main.tex"])
-        workspace.moveTab("main.tex", to: "a.tex")
+        workspace.moveTab("main.tex", to: 0)
         #expect(workspace.documents.map(\.relPath) == ["main.tex", "a.tex", "b.tex"])
+        workspace.moveTab("a.tex", to: 99)
+        #expect(workspace.documents.map(\.relPath) == ["main.tex", "b.tex", "a.tex"])
     }
 
     @Test func projectSettingsLiveInDotVerso() throws {

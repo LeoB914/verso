@@ -297,12 +297,12 @@ final class Workspace {
         persistUIState()
     }
 
-    /// Move a tab to the position of `target` (drag and drop in the tab bar).
-    func moveTab(_ relPath: String, to target: String) {
-        guard let from = documents.firstIndex(where: { $0.relPath == relPath }),
-              let to = documents.firstIndex(where: { $0.relPath == target }) else { return }
-        documents.insert(documents.remove(at: from), at: to)
-        persistUIState()
+    /// Move a tab to `index` (drag and drop in the tab bar).
+    func moveTab(_ relPath: String, to index: Int) {
+        guard let from = documents.firstIndex(where: { $0.relPath == relPath }) else { return }
+        let document = documents.remove(at: from)
+        documents.insert(document, at: min(max(index, 0), documents.count))
+        if from != index { persistUIState() }
     }
 
     func closeTab(_ relPath: String) {
