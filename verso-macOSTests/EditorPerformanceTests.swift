@@ -32,3 +32,30 @@ struct LineStartsTests {
         #expect(!EditorDocument.same("abc", "abcd"))
     }
 }
+
+struct FileParseCacheTests {
+    @Test func recomputesOnlyAfterTheFileChanged() throws {
+        let folder = try TemporaryFolder()
+        let url = try folder.write("main.tex", "\\section{A}\n")
+        let cache = FileParseCache()
+        var runs = 0
+        func read() -> String? { cache.value(for: url) { runs += 1; return try? String(contentsOf: url, encoding: .utf8) } }
+        #expect(read() == "\\section{A}\n")
+        #expect(read() == "\\section{A}\n")
+        #expect(runs == 1)
+        try folder.write("main.tex", "\\section{Longer}\n")
+        #expect(read() == "\\section{Longer}\n")
+        #expect(runs == 2)
+    }
+
+    @Test func indexSeesChangedFilesWithASharedCache() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("main.tex", "\\section{Old}\n")
+        let cache = FileParseCache()
+        #expect(ProjectIndex.build(root: folder.url, mainFile: "main.tex", fallbackFile: nil, openTexts: [:], cache: cache)
+            .outline.map(\.title) == ["Old"])
+        try folder.write("main.tex", "\\section{New one}\n")
+        #expect(ProjectIndex.build(root: folder.url, mainFile: "main.tex", fallbackFile: nil, openTexts: [:], cache: cache)
+            .outline.map(\.title) == ["New one"])
+    }
+}

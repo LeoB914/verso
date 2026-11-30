@@ -147,6 +147,7 @@ final class Workspace {
     var bibEntries: [BibEntry] = []
     var definitions: [DefinitionEntry] = []
     @ObservationIgnored var figureIncludes: [String: (file: String, line: Int)] = [:]
+    @ObservationIgnored private let parseCache = FileParseCache()
 
     // Status / sheets
     var cursorLine = 1
@@ -838,10 +839,12 @@ final class Workspace {
         for document in documents where document.kind == .text { openTexts[document.relPath] = document.text }
         reindexGeneration += 1
         let generation = reindexGeneration
-        let root = self.root, mainFile = config.mainFile, activePath = self.activePath
+        let root = self.root, mainFile = config.mainFile, activePath = self.activePath, cache = parseCache
+        let files = tree.files { ProjectIndex.indexedExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
         Task { [weak self] in
             let index = await Task.detached(priority: .userInitiated) {
-                ProjectIndex.build(root: root, mainFile: mainFile, fallbackFile: activePath, openTexts: openTexts)
+                ProjectIndex.build(root: root, mainFile: mainFile, fallbackFile: activePath, openTexts: openTexts,
+                                   files: files, cache: cache)
             }.value
             // A newer reindex may have started meanwhile; only the latest result counts.
             guard let self, self.reindexGeneration == generation else { return }
@@ -961,26 +964,39 @@ nonisolated struct ProjectIndex {
     /// Files that hold only a figure (TikZ, pgfplots, …) → the `\input` line that includes them.
     var figureIncludes: [String: (file: String, line: Int)] = [:]
 
-    /// `openTexts` (relPath → text) overrides the disk content of open tabs.
-    static func build(root: URL, mainFile: String, fallbackFile: String?, openTexts: [String: String]) -> ProjectIndex {
-        func content(_ relPath: String) -> String? {
-            if let text = openTexts[relPath] { return text }
+    static let indexedExtensions: Set<String> = ["tex", "ltx", "sty", "cls", "bib"]
+
+    /// `openTexts` (relPath → text) overrides the disk content of open tabs. `files` (from
+    /// the file tree) saves a walk over the disk; `cache` skips files that did not change.
+    static func build(root: URL, mainFile: String, fallbackFile: String?, openTexts: [String: String],
+                      files: [String]? = nil, cache: FileParseCache = FileParseCache()) -> ProjectIndex {
+        struct Parsed {
+            var structure: DocumentStructure
+            var isFigure: Bool
+        }
+        func parse(_ text: String) -> Parsed {
+            let structure = LatexStructure.parse(text)
+            let isFigure = structure.sections.isEmpty
+                && text.range(of: #"\\begin\{(figure\*?|subfigure|wrapfigure|tikzpicture|circuitikz)\}"#, options: .regularExpression) != nil
+            return Parsed(structure: structure, isFigure: isFigure)
+        }
+        /// Open buffers are parsed as they are; files on disk only when they changed.
+        func cached<T>(_ relPath: String, _ make: @escaping (String) -> T) -> T? {
+            if let text = openTexts[relPath] { return make(text) }
             guard let url = ProjectFiles.resolve(root: root, relPath) else { return nil }
-            return try? ProjectFiles.readText(url).text
+            return cache.value(for: url) { (try? ProjectFiles.readText(url).text).map(make) }
         }
         var index = ProjectIndex()
-        let texFiles = ProjectFiles.collectFiles(root: root) { ["tex", "ltx", "sty", "cls"].contains(($0 as NSString).pathExtension.lowercased()) }
+        let all = files ?? ProjectFiles.collectFiles(root: root) { indexedExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
+        let texFiles = all.filter { (($0 as NSString).pathExtension.lowercased()) != "bib" }
         var definitions = Set<DefinitionEntry>()
         var structures: [String: DocumentStructure] = [:]
         var figureFiles = Set<String>()
         for file in texFiles {
-            guard let text = content(file) else { continue }
-            let structure = LatexStructure.parse(text)
+            guard let parsed = cached(file, parse) else { continue }
+            let structure = parsed.structure
             structures[file] = structure
-            if structure.sections.isEmpty,
-               text.range(of: #"\\begin\{(figure\*?|subfigure|wrapfigure|tikzpicture|circuitikz)\}"#, options: .regularExpression) != nil {
-                figureFiles.insert(file)
-            }
+            if parsed.isFigure { figureFiles.insert(file) }
             for reference in structure.references where reference.kind == .label {
                 index.labels.append(LabelInfo(key: reference.key, file: file, line: reference.line))
             }
@@ -1023,8 +1039,8 @@ nonisolated struct ProjectIndex {
         if !mainFile.isEmpty { visit(mainFile) }
         if index.outline.isEmpty, let file = fallbackFile, structures[file] != nil { visit(file) }
 
-        for file in ProjectFiles.collectFiles(root: root, filter: { $0.lowercased().hasSuffix(".bib") }) {
-            if let text = content(file) { index.bibEntries += BibParser.parse(text, file: file) }
+        for file in all where file.lowercased().hasSuffix(".bib") {
+            if let entries = cached(file, { BibParser.parse($0, file: file) }) { index.bibEntries += entries }
         }
         return index
     }
@@ -1045,5 +1061,28 @@ private enum Completion {
     static let packages = LatexData.packages.map { CompletionItem(label: $0, detail: "package", insert: $0, kind: .package) }
     static let commands = LatexData.commands.map {
         CompletionItem(label: $0.label, detail: $0.detail, insert: $0.apply ?? $0.label, kind: .command)
+    }
+}
+
+/// Parse results of files on disk, reused while a file's modification date and size stay the same.
+nonisolated final class FileParseCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: (stamp: String, value: Any)] = [:]
+
+    /// `compute` runs only when the file changed since the last call.
+    func value<T>(for url: URL, compute: () -> T?) -> T? {
+        // Not URL.resourceValues: those stay cached on the URL instance.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? -1
+        let stamp = "\(date)|\(attributes?[.size] as? Int ?? -1)"
+        lock.lock()
+        let cached = entries[url.path]
+        lock.unlock()
+        if let cached, cached.stamp == stamp, let value = cached.value as? T { return value }
+        guard let value = compute() else { return nil }
+        lock.lock()
+        entries[url.path] = (stamp, value)
+        lock.unlock()
+        return value
     }
 }
