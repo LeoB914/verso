@@ -10,8 +10,10 @@ final class LineNumberGutter: NSView {
     var onWidthChange: (() -> Void)?
 
     private weak var textView: NSTextView?
+    /// UTF-16 offset where each line starts. Kept up to date edit by edit, so typing never
+    /// rescans (or copies) the whole document.
     private var lineStarts: [Int] = [0]
-    private var cachedText: String = ""
+    private var lineStartsValid = false
     private(set) var requiredWidth: CGFloat = 40
 
     init(textView: NSTextView, scrollView: NSScrollView) {
@@ -25,6 +27,8 @@ final class LineNumberGutter: NSView {
         textView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(redraw),
                                                name: NSView.frameDidChangeNotification, object: textView)
+        NotificationCenter.default.addObserver(self, selector: #selector(storageDidEdit(_:)),
+                                               name: NSTextStorage.didProcessEditingNotification, object: nil)
     }
 
     @available(*, unavailable)
@@ -36,7 +40,15 @@ final class LineNumberGutter: NSView {
     @objc private func redraw() { needsDisplay = true }
 
     func invalidateLineStarts() {
-        cachedText = ""
+        lineStartsValid = false
+        needsDisplay = true
+    }
+
+    @objc private func storageDidEdit(_ notification: Notification) {
+        guard let storage = notification.object as? NSTextStorage, storage === textView?.textStorage,
+              storage.editedMask.contains(.editedCharacters), lineStartsValid else { return }
+        LineStarts.apply(edit: storage.editedRange, delta: storage.changeInLength, to: &lineStarts, in: storage.string as NSString)
+        updateWidth()
         needsDisplay = true
     }
 
@@ -45,20 +57,16 @@ final class LineNumberGutter: NSView {
     }
 
     private func updateLineStarts() {
-        guard let text = textView?.string, text != cachedText else { return }
-        cachedText = text
-        var starts = [0]
-        let ns = text as NSString
-        let length = ns.length
-        var index = 0
-        while index < length {
-            let range = ns.range(of: "\n", options: .literal, range: NSRange(location: index, length: length - index))
-            if range.location == NSNotFound { break }
-            starts.append(range.location + 1)
-            index = range.location + 1
-        }
-        lineStarts = starts
-        let digits = max(3, String(starts.count).count)
+        guard !lineStartsValid, let storage = textView?.textStorage else { return }
+        let ns = storage.string as NSString
+        lineStarts = [0]
+        LineStarts.scan(ns, range: NSRange(location: 0, length: ns.length), into: &lineStarts)
+        lineStartsValid = true
+        updateWidth()
+    }
+
+    private func updateWidth() {
+        let digits = max(3, String(lineStarts.count).count)
         let width = ceil(("8" as NSString).size(withAttributes: [.font: numberFont]).width * CGFloat(digits) + 22)
         if abs(requiredWidth - width) > 0.5 {
             requiredWidth = width
@@ -148,6 +156,44 @@ final class LineNumberGutter: NSView {
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
+}
+
+/// Line start offsets of a text, maintained incrementally.
+nonisolated enum LineStarts {
+    /// Append the start of every line that begins after a newline inside `range`.
+    static func scan(_ text: NSString, range: NSRange, into starts: inout [Int]) {
+        var buffer = [unichar](repeating: 0, count: 4096)
+        var location = range.location
+        let end = NSMaxRange(range)
+        while location < end {
+            let length = min(buffer.count, end - location)
+            text.getCharacters(&buffer, range: NSRange(location: location, length: length))
+            for index in 0..<length where buffer[index] == 10 { starts.append(location + index + 1) }
+            location += length
+        }
+    }
+
+    /// Update `starts` after `editedRange` (in the new text) replaced text that was
+    /// `editedRange.length - delta` long.
+    static func apply(edit editedRange: NSRange, delta: Int, to starts: inout [Int], in text: NSString) {
+        let oldEnd = editedRange.location + editedRange.length - delta
+        // Starts after a newline inside the replaced text go; later ones move by `delta`.
+        let lower = firstIndex(in: starts, above: editedRange.location)
+        let upper = firstIndex(in: starts, above: oldEnd)
+        var inserted: [Int] = []
+        scan(text, range: editedRange, into: &inserted)
+        starts.replaceSubrange(lower..<upper, with: inserted)
+        for index in (lower + inserted.count)..<starts.count { starts[index] += delta }
+    }
+
+    private static func firstIndex(in starts: [Int], above value: Int) -> Int {
+        var low = 0, high = starts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if starts[mid] <= value { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
 }
 
 /// Gutter + scroll view side by side, clipped to the editor area.

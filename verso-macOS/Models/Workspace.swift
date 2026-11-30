@@ -44,7 +44,7 @@ final class EditorDocument: Identifiable {
 
     /// Replace the content after an external change, keeping the cursor nearby.
     func reload(text: String) {
-        guard text != storage.string else { return }
+        guard !textEquals(text) else { return }
         storage.beginEditing()
         storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: text)
         storage.endEditing()
@@ -56,6 +56,14 @@ final class EditorDocument: Identifiable {
     }
 
     func restyle() { highlighter.highlightAll(storage) }
+
+    /// Whether the editor text equals `other`: lengths first, then an NSString compare.
+    /// Swift's `==` takes ~12 ms on a 5,000-line document, too slow for every keystroke.
+    func textEquals(_ other: String) -> Bool { Self.same(storage.string, other) }
+
+    nonisolated static func same(_ a: String, _ b: String) -> Bool {
+        a.utf16.count == b.utf16.count && (a as NSString).isEqual(to: b)
+    }
 }
 
 enum CompileState: Equatable {
@@ -348,7 +356,7 @@ final class Workspace {
     func save(_ document: EditorDocument, force: Bool = false) {
         guard document.kind == .text, let url = url(for: document.relPath) else { return }
         autosaveWork[document.relPath]?.cancel()
-        if !force, let disk = try? ProjectFiles.readText(url), disk.text != document.savedText {
+        if !force, let disk = try? ProjectFiles.readText(url), !EditorDocument.same(disk.text, document.savedText) {
             document.hasConflict = true
             return
         }
@@ -392,7 +400,7 @@ final class Workspace {
 
     /// Called by the editor after every text change.
     func documentDidChange(_ document: EditorDocument) {
-        let dirty = document.text != document.savedText
+        let dirty = !document.textEquals(document.savedText)
         if document.isDirty != dirty { document.isDirty = dirty }
         if dirty && settings.autosaveEnabled {
             autosaveWork[document.relPath]?.cancel()
@@ -570,7 +578,7 @@ final class Workspace {
             for document in self.documents where document.kind == .text {
                 guard let url = self.url(for: document.relPath),
                       rescanAll || touched.contains(rootPath + "/" + document.relPath),
-                      let file = try? ProjectFiles.readText(url), file.text != document.savedText else { continue }
+                      let file = try? ProjectFiles.readText(url), !EditorDocument.same(file.text, document.savedText) else { continue }
                 if document.isDirty {
                     document.hasConflict = true
                 } else {

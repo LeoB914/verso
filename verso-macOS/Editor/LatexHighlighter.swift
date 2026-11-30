@@ -47,15 +47,34 @@ final class LatexHighlighter: NSObject, NSTextStorageDelegate {
     private static let comment = NSRegularExpression(#"(?<!\\)%.*$"#, options: .anchorsMatchLines)
     private static let special = NSRegularExpression(#"[{}\[\]&]|(?<!\\)\\\\"#)
 
-    var baseAttributes: [NSAttributedString.Key: Any] {
+    /// Fonts and base attributes, rebuilt only when the editor font settings change
+    /// (not on every keystroke). Shared by all documents.
+    private struct Style {
+        var key: String
+        var base: [NSAttributedString.Key: Any]
+        var bold: NSFont
+        var italic: NSFont
+    }
+    private static var cachedStyle: Style?
+
+    private var style: Style {
+        let key = "\(settings.editorFontName)|\(settings.editorFontSize)|\(settings.editorLineHeight)|\(settings.tabWidth)"
+        if let cached = Self.cachedStyle, cached.key == key { return cached }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = CGFloat(min(max(settings.editorLineHeight, 1), 3))
         let font = settings.editorFont
         let spaceWidth = (" " as NSString).size(withAttributes: [.font: font]).width
         paragraph.defaultTabInterval = spaceWidth * CGFloat(settings.tabWidth)
         paragraph.tabStops = []
-        return [.font: font, .foregroundColor: EditorTheme.foreground, .paragraphStyle: paragraph]
+        let style = Style(key: key,
+                          base: [.font: font, .foregroundColor: EditorTheme.foreground, .paragraphStyle: paragraph],
+                          bold: NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask),
+                          italic: NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask))
+        Self.cachedStyle = style
+        return style
     }
+
+    var baseAttributes: [NSAttributedString.Key: Any] { style.base }
 
     func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                      range editedRange: NSRange, changeInLength delta: Int) {
@@ -77,11 +96,10 @@ final class LatexHighlighter: NSObject, NSTextStorageDelegate {
     func highlight(_ storage: NSTextStorage, in range: NSRange) {
         guard range.length > 0 else { return }
         let text = storage.string
-        storage.setAttributes(baseAttributes, range: range)
+        let style = self.style
+        storage.setAttributes(style.base, range: range)
         guard enabled else { return }
-        let font = settings.editorFont
-        let bold = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
-        let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        let bold = style.bold, italic = style.italic
 
         Self.special.enumerateMatches(in: text, range: range) { match, _, _ in
             if let r = match?.range { storage.addAttribute(.foregroundColor, value: EditorTheme.keyword, range: r) }
