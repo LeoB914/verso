@@ -44,7 +44,7 @@ final class EditorDocument: Identifiable {
 
     /// Replace the content after an external change, keeping the cursor nearby.
     func reload(text: String) {
-        guard text != storage.string else { return }
+        guard !textEquals(text) else { return }
         storage.beginEditing()
         storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: text)
         storage.endEditing()
@@ -56,6 +56,14 @@ final class EditorDocument: Identifiable {
     }
 
     func restyle() { highlighter.highlightAll(storage) }
+
+    /// Whether the editor text equals `other`, including canonical Unicode equivalence.
+    /// `NSString.compare` keeps the fast path without Swift `==`'s normalization cost.
+    func textEquals(_ other: String) -> Bool { Self.same(storage.string, other) }
+
+    nonisolated static func same(_ a: String, _ b: String) -> Bool {
+        a.compare(b) == .orderedSame
+    }
 }
 
 enum CompileState: Equatable {
@@ -121,6 +129,8 @@ final class Workspace {
     var pdfVisible = true { didSet { persistUIState() } }
     var problemsVisible = false { didSet { persistUIState() } }
     var sidebarTab: SidebarTab = .files
+    /// Outline sections whose subsections are hidden (`SectionNode.foldKeys(for:)`).
+    var foldedSections: Set<String> = []
 
     // Compile
     var compileState: CompileState = .idle
@@ -136,6 +146,8 @@ final class Workspace {
     var labels: [LabelInfo] = []
     var bibEntries: [BibEntry] = []
     var definitions: [DefinitionEntry] = []
+    @ObservationIgnored var figureIncludes: [String: (file: String, line: Int)] = [:]
+    @ObservationIgnored private let parseCache = FileParseCache()
 
     // Status / sheets
     var cursorLine = 1
@@ -294,6 +306,14 @@ final class Workspace {
         persistUIState()
     }
 
+    /// Move a tab to `index` (drag and drop in the tab bar).
+    func moveTab(_ relPath: String, to index: Int) {
+        guard let from = documents.firstIndex(where: { $0.relPath == relPath }) else { return }
+        let document = documents.remove(at: from)
+        documents.insert(document, at: min(max(index, 0), documents.count))
+        if from != index { persistUIState() }
+    }
+
     func closeTab(_ relPath: String) {
         guard let index = documents.firstIndex(where: { $0.relPath == relPath }) else { return }
         let document = documents[index]
@@ -337,7 +357,7 @@ final class Workspace {
     func save(_ document: EditorDocument, force: Bool = false) {
         guard document.kind == .text, let url = url(for: document.relPath) else { return }
         autosaveWork[document.relPath]?.cancel()
-        if !force, let disk = try? ProjectFiles.readText(url), disk.text != document.savedText {
+        if !force, let disk = try? ProjectFiles.readText(url), !EditorDocument.same(disk.text, document.savedText) {
             document.hasConflict = true
             return
         }
@@ -381,7 +401,7 @@ final class Workspace {
 
     /// Called by the editor after every text change.
     func documentDidChange(_ document: EditorDocument) {
-        let dirty = document.text != document.savedText
+        let dirty = !document.textEquals(document.savedText)
         if document.isDirty != dirty { document.isDirty = dirty }
         if dirty && settings.autosaveEnabled {
             autosaveWork[document.relPath]?.cancel()
@@ -426,25 +446,39 @@ final class Workspace {
     }
 
     func rename(_ relPath: String, to newName: String) {
-        guard !newName.isEmpty, !newName.contains("/"), let from = url(for: relPath) else { return }
+        guard !newName.isEmpty, !newName.contains("/") else { return }
         let parent = (relPath as NSString).deletingLastPathComponent
-        let newRel = parent.isEmpty ? newName : "\(parent)/\(newName)"
-        guard let to = url(for: newRel) else { return }
+        move(relPath, to: parent.isEmpty ? newName : "\(parent)/\(newName)")
+    }
+
+    /// Move a file or folder into another folder ("" = project root), keeping its name.
+    func move(_ relPath: String, into folder: String) {
+        let name = (relPath as NSString).lastPathComponent
+        let newRel = folder.isEmpty ? name : "\(folder)/\(name)"
+        // Nothing to do in place, and a folder cannot go into itself.
+        guard newRel != relPath, folder != relPath, !folder.hasPrefix(relPath + "/") else { return }
+        if let target = url(for: newRel), FileManager.default.fileExists(atPath: target.path) {
+            app.showError("\"\(name)\" already exists in \(folder.isEmpty ? "the project folder" : folder).")
+            return
+        }
+        move(relPath, to: newRel)
+    }
+
+    /// Rename or move on disk (never overwrites) and carry open tabs and the main file along.
+    private func move(_ relPath: String, to newRel: String) {
+        guard let from = url(for: relPath), let to = url(for: newRel) else { return }
+        func moved(_ path: String) -> String? {
+            if path == relPath { return newRel }
+            return path.hasPrefix(relPath + "/") ? newRel + path.dropFirst(relPath.count) : nil
+        }
         do {
             saveAll()
             try FileManager.default.moveItem(at: from, to: to)
-            for document in documents {
-                if document.relPath == relPath { document.relPath = newRel }
-                else if document.relPath.hasPrefix(relPath + "/") {
-                    document.relPath = newRel + document.relPath.dropFirst(relPath.count)
-                }
-            }
-            if let active = activePath {
-                if active == relPath { activePath = newRel }
-                else if active.hasPrefix(relPath + "/") { activePath = newRel + active.dropFirst(relPath.count) }
-            }
-            if config.mainFile == relPath { setMainFile(newRel) }
+            for document in documents { if let path = moved(document.relPath) { document.relPath = path } }
+            if let active = activePath, let path = moved(active) { activePath = path }
+            let main = moved(config.mainFile)
             refreshTree()
+            if let main { setMainFile(main) } else { reindex() }
             persistUIState()
         } catch {
             app.showError(error.localizedDescription)
@@ -559,7 +593,7 @@ final class Workspace {
             for document in self.documents where document.kind == .text {
                 guard let url = self.url(for: document.relPath),
                       rescanAll || touched.contains(rootPath + "/" + document.relPath),
-                      let file = try? ProjectFiles.readText(url), file.text != document.savedText else { continue }
+                      let file = try? ProjectFiles.readText(url), !EditorDocument.same(file.text, document.savedText) else { continue }
                 if document.isDirty {
                     document.hasConflict = true
                 } else {
@@ -631,7 +665,7 @@ final class Workspace {
                                        timeout: TimeInterval(min(max(settings.compileTimeoutSeconds, 10), 600)))
         self.runner = nil
         compileOutput = outcome.output
-        biberMissing = BiblatexBackend.biberMissing(output: outcome.output, biberInstalled: app.tex.tools["biber"] != nil)
+        biberMissing = BiblatexBackend.biberMissing(output: outcome.output)
 
         if outcome.canceled {
             compileState = .canceled
@@ -776,7 +810,13 @@ final class Workspace {
             file = URL(fileURLWithPath: file).standardizedFileURL.path
             let rootPath = self.root.standardizedFileURL.path + "/"
             guard file.hasPrefix(rootPath) else { return }
-            self.jump(to: String(file.dropFirst(rootPath.count)), line: edit.line)
+            let relPath = String(file.dropFirst(rootPath.count))
+            // A click on a figure kept in its own file lands on its \input, not inside the TikZ code.
+            if let include = self.figureIncludes[relPath] {
+                self.jump(to: include.file, line: include.line)
+            } else {
+                self.jump(to: relPath, line: edit.line)
+            }
         }
     }
 
@@ -813,10 +853,12 @@ final class Workspace {
         for document in documents where document.kind == .text { openTexts[document.relPath] = document.text }
         reindexGeneration += 1
         let generation = reindexGeneration
-        let root = self.root, mainFile = config.mainFile, activePath = self.activePath
+        let root = self.root, mainFile = config.mainFile, activePath = self.activePath, cache = parseCache
+        let files = tree.files { ProjectIndex.indexedExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
         Task { [weak self] in
             let index = await Task.detached(priority: .userInitiated) {
-                ProjectIndex.build(root: root, mainFile: mainFile, fallbackFile: activePath, openTexts: openTexts)
+                ProjectIndex.build(root: root, mainFile: mainFile, fallbackFile: activePath, openTexts: openTexts,
+                                   files: files, cache: cache)
             }.value
             // A newer reindex may have started meanwhile; only the latest result counts.
             guard let self, self.reindexGeneration == generation else { return }
@@ -824,6 +866,7 @@ final class Workspace {
             self.definitions = index.definitions
             self.outline = index.outline
             self.bibEntries = index.bibEntries
+            self.figureIncludes = index.figureIncludes
         }
     }
 
@@ -840,35 +883,33 @@ final class Workspace {
             if filtered.count == 1, filtered[0].label == prefix, filtered[0].insert == prefix { return nil }
             return CompletionResult(from: location - (match as NSString).length, items: Array(filtered.prefix(200)))
         }
-        func lastGroup(_ pattern: String) -> String? {
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let groups = regex.groups(in: before) else { return nil }
-            return groups[1]
+        func lastGroup(_ regex: NSRegularExpression) -> String? {
+            regex.groups(in: before)?[1]
         }
+        // Everything below completes a command or its argument.
+        guard before.contains("\\") else { return nil }
 
-        if let partial = lastGroup(#"\\(?:begin|end)\{([^}]*)$"#) {
+        if let partial = lastGroup(Completion.environment) {
             let user = definitions.filter { $0.kind == .environment }
                 .map { CompletionItem(label: $0.name, detail: "user-defined", insert: $0.name, kind: .environment) }
-            let builtIn = LatexData.environments.map { CompletionItem(label: $0.label, detail: $0.detail, insert: $0.label, kind: .environment) }
-            return result(partial, user + builtIn, prefix: partial)
+            return result(partial, user + Completion.environments, prefix: partial)
         }
-        if let partial = lastGroup(#"\\(?:ref|eqref|autoref|cref|Cref|pageref|vref|nameref)\{([^}]*)$"#) {
+        if let partial = lastGroup(Completion.reference) {
             let items = labels.map { CompletionItem(label: $0.key, detail: "\($0.file):\($0.line)", insert: $0.key, kind: .label) }
             return result(partial, items, prefix: partial)
         }
-        if let inside = lastGroup(#"\\[a-zA-Z]*cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{([^}]*)$"#) {
+        if let inside = lastGroup(Completion.citation) {
             let partial = inside.components(separatedBy: ",").last?.trimmingCharacters(in: .whitespaces) ?? ""
             let items = bibEntries.map { CompletionItem(label: $0.key, detail: String($0.summary.prefix(80)), insert: $0.key, kind: .citation) }
             return result(partial, items, prefix: partial)
         }
-        if let partial = lastGroup(#"\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{(?:[^}]*,)?([^},]*)$"#) {
-            let items = LatexData.packages.map { CompletionItem(label: $0, detail: "package", insert: $0, kind: .package) }
-            return result(partial, items, prefix: partial)
+        if let partial = lastGroup(Completion.package) {
+            return result(partial, Completion.packages, prefix: partial)
         }
-        if let partial = lastGroup(#"\\(?:input|include|subfile|includegraphics|addbibresource|bibliography)(?:\[[^\]]*\])?\{([^}]*)$"#) {
+        if let partial = lastGroup(Completion.file) {
             let graphics = before.range(of: #"\\includegraphics(?:\[[^\]]*\])?\{[^}]*$"#, options: .regularExpression) != nil
             let bib = before.range(of: #"\\(?:addbibresource|bibliography)\{[^}]*$"#, options: .regularExpression) != nil
-            let files = ProjectFiles.collectFiles(root: root) { name in
+            let files = tree.files { name in
                 let ext = (name as NSString).pathExtension.lowercased()
                 if graphics { return FileKind.imageExtensions.contains(ext) || ext == "pdf" }
                 if bib { return ext == "bib" }
@@ -881,7 +922,7 @@ final class Workspace {
             }
             return result(partial, items, prefix: partial)
         }
-        if let command = lastGroup(#"(\\[a-zA-Z]*)$"#) {
+        if let command = lastGroup(Completion.command) {
             // A bare backslash only completes once a letter follows.
             guard command.count >= 2 else { return nil }
             let user = definitions.filter { $0.kind != .environment }.map { definition -> CompletionItem in
@@ -890,10 +931,7 @@ final class Workspace {
                                       detail: "user-defined" + (definition.argCount > 0 ? ", \(definition.argCount) arg\(definition.argCount == 1 ? "" : "s")" : ""),
                                       insert: "\\" + definition.name + args, kind: .user)
             }
-            let builtIn = LatexData.commands.map {
-                CompletionItem(label: $0.label, detail: $0.detail, insert: $0.apply ?? $0.label, kind: .command)
-            }
-            return result(command, user + builtIn, prefix: command)
+            return result(command, user + Completion.commands, prefix: command)
         }
         return nil
     }
@@ -937,22 +975,73 @@ nonisolated struct ProjectIndex {
     var definitions: [DefinitionEntry] = []
     var outline: [SectionNode] = []
     var bibEntries: [BibEntry] = []
+    /// Files that hold only a figure (TikZ, pgfplots, …) → the `\input` line that includes them.
+    var figureIncludes: [String: (file: String, line: Int)] = [:]
 
-    /// `openTexts` (relPath → text) overrides the disk content of open tabs.
-    static func build(root: URL, mainFile: String, fallbackFile: String?, openTexts: [String: String]) -> ProjectIndex {
-        func content(_ relPath: String) -> String? {
-            if let text = openTexts[relPath] { return text }
+    static let indexedExtensions: Set<String> = ["tex", "ltx", "sty", "cls", "tikz", "bib"]
+
+    /// A file that only wraps a figure/TikZ picture (plus comments and layout commands).
+    /// Prose around a figure makes it a normal chapter, not a figure file.
+    private static let figureIndicator = #"\\begin\{(?:tikzpicture|circuitikz|axis|figure\*?|subfigure|wrapfigure)\}|\\includegraphics(?:\[[^\]]*\])?\{[^}]*\}"#
+
+    private static func isFigureOnly(_ text: String, file: String) -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if (file as NSString).pathExtension.lowercased() == "tikz" { return true }
+        guard text.range(of: figureIndicator, options: .regularExpression) != nil else { return false }
+        var rest = text.replacingOccurrences(of: #"(?m)(?<!\\)%.*$"#, with: "", options: .regularExpression)
+        let patterns = [
+            #"\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}"#,
+            #"\\begin\{circuitikz\}[\s\S]*?\\end\{circuitikz\}"#,
+            #"\\begin\{axis\}[\s\S]*?\\end\{axis\}"#,
+            #"\\begin\{figure\*?\}[\s\S]*?\\end\{figure\*?\}"#,
+            #"\\begin\{subfigure\}[\s\S]*?\\end\{subfigure\}"#,
+            #"\\begin\{wrapfigure\}[\s\S]*?\\end\{wrapfigure\}"#,
+            #"\\includegraphics(?:\[[^\]]*\])?\{[^}]*\}"#,
+            #"\\caption(?:\[[^\]]*\])?\{[^}]*\}"#,
+            #"\\label\{[^}]*\}"#,
+            #"\\centering\b"#,
+            #"\\documentclass(?:\[[^\]]*\])?\{[^}]*\}"#,
+            #"\\usepackage(?:\[[^\]]*\])?\{[^}]*\}"#,
+            #"\\begin\{document\}|\\end\{document\}"#,
+        ]
+        for pattern in patterns {
+            rest = rest.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        return rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// `openTexts` (relPath → text) overrides the disk content of open tabs. `files` (from
+    /// the file tree) saves a walk over the disk; `cache` skips files that did not change.
+    static func build(root: URL, mainFile: String, fallbackFile: String?, openTexts: [String: String],
+                      files: [String]? = nil, cache: FileParseCache = FileParseCache()) -> ProjectIndex {
+        struct Parsed {
+            var structure: DocumentStructure
+            var isFigure: Bool
+        }
+        func parse(_ text: String, file: String) -> Parsed {
+            let structure = LatexStructure.parse(text)
+            let ext = (file as NSString).pathExtension.lowercased()
+            let isFigure = ["tex", "ltx", "tikz"].contains(ext) && Self.isFigureOnly(text, file: file)
+            return Parsed(structure: structure, isFigure: isFigure)
+        }
+        /// Open buffers are parsed as they are; files on disk only when they changed.
+        func cached<T>(_ relPath: String, _ make: @escaping (String) -> T) -> T? {
+            if let text = openTexts[relPath] { return make(text) }
             guard let url = ProjectFiles.resolve(root: root, relPath) else { return nil }
-            return try? ProjectFiles.readText(url).text
+            return cache.value(for: url) { (try? ProjectFiles.readText(url).text).map(make) }
         }
         var index = ProjectIndex()
-        let texFiles = ProjectFiles.collectFiles(root: root) { ["tex", "ltx", "sty", "cls"].contains(($0 as NSString).pathExtension.lowercased()) }
+        let all = files ?? ProjectFiles.collectFiles(root: root) { indexedExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
+        let texFiles = all.filter { (($0 as NSString).pathExtension.lowercased()) != "bib" }
         var definitions = Set<DefinitionEntry>()
         var structures: [String: DocumentStructure] = [:]
+        var figureFiles = Set<String>()
+        var ambiguousFigures = Set<String>()
         for file in texFiles {
-            guard let text = content(file) else { continue }
-            let structure = LatexStructure.parse(text)
+            guard let parsed = cached(file, { parse($0, file: file) }) else { continue }
+            let structure = parsed.structure
             structures[file] = structure
+            if parsed.isFigure { figureFiles.insert(file) }
             for reference in structure.references where reference.kind == .label {
                 index.labels.append(LabelInfo(key: reference.key, file: file, line: reference.line))
             }
@@ -984,7 +1073,19 @@ nonisolated struct ProjectIndex {
                     index.outline.append(section)
                     sectionIndex += 1
                 } else {
-                    if let target = resolveInput(inputs[inputIndex].key, from: file) { visit(target) }
+                    if let target = resolveInput(inputs[inputIndex].key, from: file) {
+                        if figureFiles.contains(target), !ambiguousFigures.contains(target) {
+                            // The same figure file included twice cannot be told apart from
+                            // SyncTeX's file path, so leave the click inside the figure file.
+                            if index.figureIncludes[target] != nil {
+                                index.figureIncludes.removeValue(forKey: target)
+                                ambiguousFigures.insert(target)
+                            } else {
+                                index.figureIncludes[target] = (file, inputs[inputIndex].line)
+                            }
+                        }
+                        visit(target)
+                    }
                     inputIndex += 1
                 }
             }
@@ -992,9 +1093,47 @@ nonisolated struct ProjectIndex {
         if !mainFile.isEmpty { visit(mainFile) }
         if index.outline.isEmpty, let file = fallbackFile, structures[file] != nil { visit(file) }
 
-        for file in ProjectFiles.collectFiles(root: root, filter: { $0.lowercased().hasSuffix(".bib") }) {
-            if let text = content(file) { index.bibEntries += BibParser.parse(text, file: file) }
+        for file in all where file.lowercased().hasSuffix(".bib") {
+            if let entries = cached(file, { BibParser.parse($0, file: file) }) { index.bibEntries += entries }
         }
         return index
+    }
+}
+
+/// Completion patterns and built-in candidates, built once instead of on every keystroke.
+private enum Completion {
+    static let environment = NSRegularExpression(#"\\(?:begin|end)\{([^}]*)$"#)
+    static let reference = NSRegularExpression(#"\\(?:ref|eqref|autoref|cref|Cref|pageref|vref|nameref)\{([^}]*)$"#)
+    static let citation = NSRegularExpression(#"\\[a-zA-Z]*cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{([^}]*)$"#)
+    static let package = NSRegularExpression(#"\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{(?:[^}]*,)?([^},]*)$"#)
+    static let file = NSRegularExpression(#"\\(?:input|include|subfile|includegraphics|addbibresource|bibliography)(?:\[[^\]]*\])?\{([^}]*)$"#)
+    static let command = NSRegularExpression(#"(\\[a-zA-Z]*)$"#)
+
+    static let environments = LatexData.environments.map {
+        CompletionItem(label: $0.label, detail: $0.detail, insert: $0.label, kind: .environment)
+    }
+    static let packages = LatexData.packages.map { CompletionItem(label: $0, detail: "package", insert: $0, kind: .package) }
+    static let commands = LatexData.commands.map {
+        CompletionItem(label: $0.label, detail: $0.detail, insert: $0.apply ?? $0.label, kind: .command)
+    }
+}
+
+/// Parse results of files on disk, reused while a file's modification date and size stay the same.
+nonisolated final class FileParseCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: (stamp: String, value: Any)] = [:]
+
+    /// `compute` runs only when the file changed since the last call.
+    func value<T>(for url: URL, compute: () -> T?) -> T? {
+        guard let stamp = ProjectFiles.fileStamp(for: url) else { return nil }
+        lock.lock()
+        let cached = entries[url.path]
+        lock.unlock()
+        if let cached, cached.stamp == stamp, let value = cached.value as? T { return value }
+        guard let value = compute() else { return nil }
+        lock.lock()
+        entries[url.path] = (stamp, value)
+        lock.unlock()
+        return value
     }
 }

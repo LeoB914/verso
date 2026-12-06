@@ -5,6 +5,7 @@ struct WorkspaceView: View {
     @Bindable var workspace: Workspace
     private let settings = AppSettings.shared
     private var model: AppModel { AppModel.shared }
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,15 +51,6 @@ struct WorkspaceView: View {
             .padding(.horizontal, 8)
         }
         ToolbarItem(placement: .primaryAction) {
-            Picker("Compiler", selection: Binding(get: { workspace.config.compiler }, set: { workspace.setCompiler($0) })) {
-                ForEach(Compiler.allCases) { Text($0.displayName).tag($0) }
-            }
-            .pickerStyle(.menu)
-            .fixedSize()
-            .padding(.horizontal, 4)
-            .help("TeX engine used by latexmk")
-        }
-        ToolbarItem(placement: .primaryAction) {
             Toggle(isOn: Binding(get: { workspace.config.autoCompile }, set: { workspace.setAutoCompile($0) })) {
                 Label("Auto", systemImage: "bolt")
             }
@@ -83,11 +75,10 @@ struct WorkspaceView: View {
                     Button("Compile") { Task { await workspace.compile() } }
                     Button("Recompile from Scratch (clears the build directory)") { workspace.cleanBuild() }
                     Divider()
-                    // Also here: the toolbar picker moves into the overflow menu in narrow windows.
-                    Picker("TeX Engine", selection: Binding(get: { workspace.config.compiler }, set: { workspace.setCompiler($0) })) {
-                        ForEach(Compiler.allCases) { Text($0.displayName).tag($0) }
+                    Button("TeX Engine: \(workspace.config.compiler.displayName)…") {
+                        UserDefaults.standard.set("compiler", forKey: SettingsView.tabKey)
+                        openSettings()
                     }
-                    .pickerStyle(.inline)
                     Divider()
                     Button("Show Build Folder in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([workspace.buildDirectory])
@@ -197,7 +188,7 @@ struct Splitter: View {
             .frame(width: horizontal ? Self.thickness : nil, height: horizontal ? nil : Self.thickness)
             .frame(maxWidth: horizontal ? nil : .infinity, maxHeight: horizontal ? .infinity : nil)
             .contentShape(Rectangle())
-            .pointerStyle(horizontal ? .columnResize : .rowResize)
+            .background(ResizeCursorArea(cursor: horizontal ? .resizeLeftRight : .resizeUpDown))
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { drag in
                     if start == nil { start = value }
@@ -205,6 +196,40 @@ struct Splitter: View {
                     value = min(max((start ?? value) + (invert ? -delta : delta), range.lowerBound), range.upperBound)
                 }
                 .onEnded { _ in start = nil })
+    }
+}
+
+/// Resize cursor as an AppKit cursor rect: AppKit restores the arrow when the mouse leaves
+/// or the view goes away. SwiftUI's pointerStyle could keep the resize cursor on the dashboard.
+private struct ResizeCursorArea: NSViewRepresentable {
+    let cursor: NSCursor
+
+    func makeNSView(context: Context) -> CursorView { CursorView() }
+    func updateNSView(_ view: CursorView, context: Context) { view.cursor = cursor }
+
+    final class CursorView: NSView {
+        var cursor: NSCursor = .arrow { didSet { window?.invalidateCursorRects(for: self) } }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: cursor) }
+        // Clicks and drags go to the SwiftUI gesture.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+/// Calls `action` on a middle click and lets every other click through to SwiftUI.
+private struct MiddleClickArea: NSViewRepresentable {
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> ClickView { ClickView() }
+    func updateNSView(_ view: ClickView, context: Context) { view.action = action }
+
+    final class ClickView: NSView {
+        var action: () -> Void = {}
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            NSApp.currentEvent?.type == .otherMouseDown ? super.hitTest(point) : nil
+        }
+        override func otherMouseDown(with event: NSEvent) {
+            if event.buttonNumber == 2 { action() } else { super.otherMouseDown(with: event) }
+        }
     }
 }
 
@@ -323,15 +348,43 @@ private struct PDFPreview: NSViewRepresentable {
 
 struct TabsBar: View {
     @Bindable var workspace: Workspace
+    /// Tab being dragged and the horizontal mouse travel since the drag started.
+    @State private var dragged: String?
+    @State private var translation: CGFloat = 0
+    /// Offset that eases the dropped tab into its new slot.
+    @State private var settle: CGFloat = 0
+    @State private var settling: String?
+    @State private var widths: [String: CGFloat] = [:]
 
     var body: some View {
+        let order = workspace.documents.map(\.relPath)
+        let target = dropIndex(order)
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 0) {
-                ForEach(workspace.documents) { document in
+                ForEach(Array(workspace.documents.enumerated()), id: \.element.id) { index, document in
+                    let isDragged = document.relPath == dragged
                     TabItem(document: document, active: document.relPath == workspace.activePath,
                             isMain: document.relPath == workspace.config.mainFile,
                             select: { workspace.activate(document.relPath) },
                             close: { workspace.closeTab(document.relPath) })
+                        .overlay(MiddleClickArea { workspace.closeTab(document.relPath) })
+                        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width in
+                            if widths[document.relPath] != width { widths[document.relPath] = width }
+                        }
+                        .offset(x: isDragged ? translation : (document.relPath == settling ? settle : shift(index, order: order, target: target)))
+                        .zIndex(isDragged ? 1 : 0)
+                        .animation(isDragged ? nil : .easeOut(duration: 0.16), value: target)
+                        .gesture(DragGesture(minimumDistance: 4)
+                            .onChanged { drag in
+                                if dragged != document.relPath {
+                                    workspace.activate(document.relPath)
+                                    dragged = document.relPath
+                                    settling = nil
+                                    settle = 0
+                                }
+                                translation = drag.translation.width
+                            }
+                            .onEnded { _ in drop(order) })
                         .contextMenu {
                             Button("Close") { workspace.closeTab(document.relPath) }
                             Button("Close Other Tabs") { workspace.closeOtherTabs(document.relPath) }
@@ -346,6 +399,52 @@ struct TabsBar: View {
         }
         .frame(height: 32)
         .background(.background.secondary)
+    }
+
+    private func x(of index: Int, in order: [String]) -> CGFloat {
+        order[..<index].reduce(0) { $0 + (widths[$1] ?? 0) }
+    }
+
+    /// Index the dragged tab would take if dropped now: the number of other tabs whose
+    /// middle lies left of the dragged tab's middle.
+    private func dropIndex(_ order: [String]) -> Int? {
+        guard let dragged, let from = order.firstIndex(of: dragged) else { return nil }
+        let center = x(of: from, in: order) + (widths[dragged] ?? 0) / 2 + translation
+        var count = 0
+        for (index, path) in order.enumerated() where index != from {
+            if x(of: index, in: order) + (widths[path] ?? 0) / 2 < center { count += 1 }
+        }
+        return count
+    }
+
+    /// Other tabs slide aside by the dragged tab's width to open its future slot.
+    private func shift(_ index: Int, order: [String], target: Int?) -> CGFloat {
+        guard let dragged, let target, let from = order.firstIndex(of: dragged) else { return 0 }
+        let width = widths[dragged] ?? 0
+        if index > from && index <= target { return -width }
+        if index < from && index >= target { return width }
+        return 0
+    }
+
+    private func drop(_ order: [String]) {
+        guard let dragged, let from = order.firstIndex(of: dragged), let target = dropIndex(order) else { return }
+        var others = order
+        others.remove(at: from)
+        // Where the tab is on screen, relative to its new slot: start the settle animation there.
+        let visible = x(of: from, in: order) + translation - x(of: target, in: others)
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            workspace.moveTab(dragged, to: target)
+            self.dragged = nil
+            settling = dragged
+            translation = 0
+            settle = visible
+        }
+        withAnimation(.easeOut(duration: 0.16)) { settle = 0 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            if settling == dragged { settling = nil }
+        }
     }
 }
 
@@ -415,32 +514,36 @@ struct FormatToolbar: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            Menu {
-                ForEach(Self.fontSizes, id: \.0) { command, label in
-                    Button(label) { run { $0.applyFontSize(command) } }
+            // Scrolls instead of pushing the editor over the sidebar in narrow windows.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    Menu {
+                        ForEach(Self.fontSizes, id: \.0) { command, label in
+                            Button(label) { run { $0.applyFontSize(command) } }
+                        }
+                    } label: { Label("Size", systemImage: "textformat.size") }
+                        .help("Font size")
+                        .fixedSize()
+                    Menu {
+                        ForEach(Self.sections, id: \.0) { command, label in
+                            Button(label) { run { $0.insertSection(command) } }
+                        }
+                    } label: { Label("Section", systemImage: "number") }
+                        .help("Insert section heading")
+                        .fixedSize()
+                    divider
+                    iconButton("bold", "Bold (⌘B)") { run { $0.wrapSelection(command: "\\textbf") } }
+                    iconButton("italic", "Italic (⌘I)") { run { $0.wrapSelection(command: "\\textit") } }
+                    iconButton("function", "Display math block (⇧⌘M)") { run { $0.insertMathBlock() } }
+                    divider
+                    iconButton("photo", "Insert image") { workspace.insertImage() }
+                    iconButton("tablecells", "Insert table") { workspace.showTableDialog = true }
+                    iconButton("quote.opening", "Insert citation (⇧⌘C)") { workspace.showCitePicker = true }
+                    divider
+                    iconButton("arrow.uturn.backward", "Undo (⌘Z)") { run { $0.undoManager?.undo() } }
+                    iconButton("arrow.uturn.forward", "Redo (⇧⌘Z)") { run { $0.undoManager?.redo() } }
                 }
-            } label: { Label("Size", systemImage: "textformat.size") }
-                .help("Font size")
-                .fixedSize()
-            Menu {
-                ForEach(Self.sections, id: \.0) { command, label in
-                    Button(label) { run { $0.insertSection(command) } }
-                }
-            } label: { Label("Section", systemImage: "number") }
-                .help("Insert section heading")
-                .fixedSize()
-            divider
-            iconButton("bold", "Bold (⌘B)") { run { $0.wrapSelection(command: "\\textbf") } }
-            iconButton("italic", "Italic (⌘I)") { run { $0.wrapSelection(command: "\\textit") } }
-            iconButton("function", "Display math block (⇧⌘M)") { run { $0.insertMathBlock() } }
-            divider
-            iconButton("photo", "Insert image") { workspace.insertImage() }
-            iconButton("tablecells", "Insert table") { workspace.showTableDialog = true }
-            iconButton("quote.opening", "Insert citation (⇧⌘C)") { workspace.showCitePicker = true }
-            divider
-            iconButton("arrow.uturn.backward", "Undo (⌘Z)") { run { $0.undoManager?.undo() } }
-            iconButton("arrow.uturn.forward", "Redo (⇧⌘Z)") { run { $0.undoManager?.redo() } }
-            Spacer()
+            }
             iconButton("text.page.badge.magnifyingglass", "Jump to PDF (⌥⌘→)") { workspace.syncToPDF() }
         }
         .menuStyle(.borderlessButton)

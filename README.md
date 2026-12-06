@@ -2,7 +2,7 @@
   <img src="verso-macOS/Assets.xcassets/Logo.imageset/logo@2x.png" alt="Verso" width="96" height="96">
 </p>
 
-<h1 align="center">Verso for macOS</h1>
+<h1 align="center">Verso</h1>
 
 <p align="center">
   A native, local, offline-first LaTeX editor for macOS — built with SwiftUI, AppKit and PDFKit.
@@ -99,6 +99,7 @@ notarized (see *Download*).
 | Shortcut     | Action                 | Shortcut      | Action               |
 | ------------ | ---------------------- | ------------- | -------------------- |
 | `⌘↩`         | Compile                | `⌘P`          | Go to file           |
+| `⌘S`         | Save and compile       | `⇧⌘S`         | Save all             |
 | `⌥⌘↩`        | Recompile from scratch | `⌘R`          | Go to section        |
 | `⌥⌘→`        | Jump to PDF (SyncTeX)  | `⇧⌘P`         | Command palette      |
 | `⇧⌘C`        | Insert citation        | `⇧⌘F`         | Search in project    |

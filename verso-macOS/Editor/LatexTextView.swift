@@ -14,6 +14,8 @@ final class LatexTextView: NSTextView {
     private var snippetStops: [NSRange] = []
     /// Temporary highlight of a jump target (SyncTeX / problem navigation).
     private var flashRange: NSRange?
+    /// Where the current-line highlight was drawn, so a cursor move only redraws two lines.
+    private var activeLineRect = NSRect.zero
 
     override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
         super.init(frame: frameRect, textContainer: container)
@@ -60,9 +62,20 @@ final class LatexTextView: NSTextView {
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        needsDisplay = true
+        invalidateActiveLine()
         // The gutter highlights the current line number.
         if !stillSelecting { onSelectionChange?() }
+    }
+
+    private func invalidateActiveLine() {
+        var rect = NSRect.zero
+        if settings.highlightActiveLine, let layoutManager, let textContainer, selectedRange().length == 0 {
+            rect = lineRect(for: NSRange(location: selectedRange().location, length: 0), layoutManager, textContainer)
+        }
+        guard rect != activeLineRect else { return }
+        setNeedsDisplay(activeLineRect)
+        setNeedsDisplay(rect)
+        activeLineRect = rect
     }
 
     override func becomeFirstResponder() -> Bool {

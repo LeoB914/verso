@@ -1,4 +1,5 @@
 import CoreServices
+import Darwin
 import Foundation
 
 /// A node in the project file tree.
@@ -11,6 +12,19 @@ nonisolated struct FileNode: Identifiable, Hashable {
 
     var id: String { relPath.isEmpty ? "/" : relPath }
     var fileExtension: String { (name as NSString).pathExtension.lowercased() }
+
+    /// Relative paths of the files below this node whose name matches `filter`, sorted.
+    /// Views and completion use this instead of walking the disk again.
+    func files(matching filter: (String) -> Bool) -> [String] {
+        var result: [String] = []
+        func walk(_ node: FileNode) {
+            for child in node.children ?? [] {
+                if child.isDirectory { walk(child) } else if filter(child.name) { result.append(child.relPath) }
+            }
+        }
+        walk(self)
+        return result.sorted()
+    }
 }
 
 nonisolated enum FileKind {
@@ -86,6 +100,16 @@ nonisolated enum ProjectFiles {
         }
         walk(root, "", 0)
         return result.sorted()
+    }
+
+    /// Identity and timestamps of a file. The change time catches rewrites that preserve
+    /// size and modification date (copies with `cp -p`, restored backups).
+    static func fileStamp(for url: URL) -> String? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return "\(info.st_dev):\(info.st_ino):\(info.st_size):"
+            + "\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):"
+            + "\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
     }
 
     /// Resolve a project-relative path, refusing anything that escapes the project —

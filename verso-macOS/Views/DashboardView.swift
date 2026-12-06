@@ -4,11 +4,13 @@ import UniformTypeIdentifiers
 /// Project overview shown when no project is open.
 struct DashboardView: View {
     @Bindable private var model = AppModel.shared
+    @Bindable private var settings = AppSettings.shared
     private var registry = ProjectRegistry.shared
     @State private var query = ""
     @State private var activeTag: String?
     @AppStorage("dashboardGrid") private var gridView = true
     @State private var dropTargeted = false
+    @State private var folderWatcher: FileWatcher?
 
     private var allTags: [String] {
         Array(Set(registry.entries.flatMap(\.tags))).sorted()
@@ -19,7 +21,10 @@ struct DashboardView: View {
         if let activeTag { list = list.filter { $0.tags.contains(activeTag) } }
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         if !q.isEmpty { list = list.filter { $0.name.lowercased().contains(q) } }
-        return list.sorted { $0.lastOpened > $1.lastOpened }
+        return list.sorted {
+            $0.sortDate != $1.sortDate ? $0.sortDate > $1.sortDate
+                : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
     }
 
     var body: some View {
@@ -79,7 +84,51 @@ struct DashboardView: View {
             }
         }
         .searchable(text: $query, placement: .toolbar, prompt: "Search projects…")
-        .onAppear { registry.load() }
+        .onAppear {
+            refreshProjects()
+            startWatchingProjectFolder()
+            // Nothing on the dashboard sets a cursor, so a resize cursor left over from the
+            // project window's splitters would otherwise stay.
+            NSCursor.arrow.set()
+        }
+        .onDisappear {
+            folderWatcher?.stop()
+            folderWatcher = nil
+        }
+        .onChange(of: settings.defaultProjectDir) { _, _ in
+            refreshProjects()
+            startWatchingProjectFolder()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshProjects()
+            startWatchingProjectFolder()
+        }
+    }
+
+    private func refreshProjects() {
+        let directory = settings.effectiveProjectDirectory
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        registry.load()
+        Task { await registry.discoverProjects(in: directory) }
+    }
+
+    /// Home follows the default project folder, so a project dropped there in Finder
+    /// appears without opening it through the app first.
+    private func startWatchingProjectFolder() {
+        folderWatcher?.stop()
+        let directory = settings.effectiveProjectDirectory
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let base = ProjectRegistry.canonical(directory.path)
+        folderWatcher = FileWatcher(path: directory.path) { [registry] events in
+            let relevant = events.contains { event in
+                guard event.changesStructure else { return false }
+                if event.mustRescan { return true }
+                let path = ProjectRegistry.canonical(event.path)
+                let parent = ProjectRegistry.canonical(URL(fileURLWithPath: event.path).deletingLastPathComponent().path)
+                return path == base || parent == base
+            }
+            if relevant { Task { await registry.discoverProjects(in: directory) } }
+        }
     }
 
     private var tagSidebar: some View {
@@ -181,7 +230,7 @@ private struct ProjectCard: View {
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(entry.exists ? "Opened \(entry.lastOpenedDate.formatted(date: .abbreviated, time: .omitted))" : "Folder missing")
+                Text(entry.exists ? activityText(entry) : "Folder missing")
                     .font(.system(size: 11))
                     .foregroundStyle(entry.exists ? Color.secondary : Color.red)
                 if !entry.tags.isEmpty {
@@ -212,23 +261,37 @@ private struct ProjectCard: View {
 
 private struct ProjectRow: View {
     let entry: RegistryEntry
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "folder.fill").foregroundStyle(Color.accentColor)
-            Text(entry.name).fontWeight(.medium).frame(width: 200, alignment: .leading).lineLimit(1)
-            Text(abbreviate(entry.path)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+        HStack(spacing: 12) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(Color.accentColor)
+            Text(entry.name)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 220, alignment: .leading)
+                .lineLimit(1)
+            Text(abbreviate(entry.path))
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
             Spacer()
             ForEach(entry.tags, id: \.self) { tag in
-                Text(tag).font(.system(size: 10)).padding(.horizontal, 6).padding(.vertical, 1)
+                Text(tag).font(.system(size: 11)).padding(.horizontal, 7).padding(.vertical, 2)
                     .background(TagColor.color(tag).opacity(0.25), in: Capsule())
             }
-            Text(entry.exists ? entry.lastOpenedDate.formatted(date: .abbreviated, time: .omitted) : "missing")
-                .font(.system(size: 11))
+            Text(entry.exists ? activityText(entry) : "missing")
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
         }
+        .padding(.vertical, 10)
+        .background(hovering ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .opacity(entry.exists ? 1 : 0.55)
         .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
         .onTapGesture { open(entry) }
         .contextMenu { ProjectMenu(entry: entry) }
     }
@@ -236,6 +299,12 @@ private struct ProjectRow: View {
 
 private func abbreviate(_ path: String) -> String {
     (path as NSString).abbreviatingWithTildeInPath
+}
+
+private func activityText(_ entry: RegistryEntry) -> String {
+    guard let date = entry.activityDate else { return "Not opened yet" }
+    let formatted = date.formatted(date: .abbreviated, time: .omitted)
+    return entry.lastOpened > 0 ? "Opened \(formatted)" : "Added \(formatted)"
 }
 
 @MainActor

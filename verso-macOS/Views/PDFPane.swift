@@ -38,16 +38,41 @@ final class SyncPDFView: PDFView {
     }
 }
 
+/// A PDFDocument handed from the loading task to the main thread; nothing else touches it meanwhile.
+private struct UncheckedDocument: @unchecked Sendable {
+    let value: PDFDocument?
+}
+
 /// Bridge between the workspace and the PDFView.
 final class PDFController {
     weak var view: SyncPDFView?
     private var highlight: PDFAnnotation?
     private var loadedURL: URL?
 
-    /// Load (or reload) the PDF, keeping the visible page and position.
+    private var loadGeneration = 0
+
+    /// Load (or reload) the PDF, keeping the visible page and position. Reading and parsing
+    /// run in the background, so a long document does not stall typing after each compile.
     func load(_ url: URL?) {
+        loadGeneration += 1
+        let generation = loadGeneration
+        guard let url else {
+            show(nil, url: nil)
+            return
+        }
+        Task.detached(priority: .userInitiated) {
+            // Read the bytes first: latexmk may rewrite the file while PDFKit is reading it.
+            let loaded = UncheckedDocument(value: (try? Data(contentsOf: url)).flatMap(PDFDocument.init(data:)))
+            await MainActor.run { [weak self] in
+                guard let self, self.loadGeneration == generation else { return }
+                self.show(loaded.value, url: url)
+            }
+        }
+    }
+
+    private func show(_ document: PDFDocument?, url: URL?) {
         guard let view else { return }
-        guard let url, let data = try? Data(contentsOf: url), let document = PDFDocument(data: data) else {
+        guard let document, let url else {
             view.document = nil
             loadedURL = nil
             return

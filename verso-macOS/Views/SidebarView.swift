@@ -75,7 +75,10 @@ struct PanelHeader<Trailing: View>: View {
 struct FileTreePanel: View {
     @Bindable var workspace: Workspace
     @State private var selection: String?
+    @State private var expanded: Set<String> = []
     @State private var dropTargeted = false
+    /// Folder under the mouse while something is dragged over a row.
+    @State private var dropFolder: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -84,15 +87,23 @@ struct FileTreePanel: View {
                 Button { newFolder(in: "") } label: { Image(systemName: "folder.badge.plus") }.help("New Folder (⇧⌘N)")
                 Button { importFiles(into: "") } label: { Image(systemName: "square.and.arrow.down") }.help("Add files to the project")
                 Button { workspace.refreshTree() } label: { Image(systemName: "arrow.clockwise") }.help("Refresh")
+                agentMenu
             }
             Divider()
             List(selection: $selection) {
-                OutlineGroup(workspace.tree.children ?? [], children: \.children) { node in
-                    FileRow(node: node, isMain: node.relPath == workspace.config.mainFile)
+                FileTreeRows(nodes: (workspace.tree.children ?? []).filter { !Self.agentFiles.contains($0.relPath) },
+                             expanded: $expanded) { node in
+                    let folder = node.isDirectory ? node.relPath : (node.relPath as NSString).deletingLastPathComponent
+                    FileRow(node: node, isMain: node.relPath == workspace.config.mainFile,
+                            isDropTarget: node.isDirectory && dropFolder == node.relPath)
                         .tag(node.relPath)
                         .contextMenu { menu(for: node) }
-                        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                            drop(providers, into: node.isDirectory ? node.relPath : (node.relPath as NSString).deletingLastPathComponent)
+                        // As a file URL: moves inside the tree, copies when dropped in Finder.
+                        .onDrag { workspace.url(for: node.relPath).flatMap(NSItemProvider.init(contentsOf:)) ?? NSItemProvider() }
+                        .onDrop(of: [.fileURL], isTargeted: Binding(
+                            get: { dropFolder == folder },
+                            set: { if $0 { dropFolder = folder } else if dropFolder == folder { dropFolder = nil } })) { providers in
+                            drop(providers, into: folder)
                         }
                 }
             }
@@ -107,8 +118,15 @@ struct FileTreePanel: View {
             }
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in drop(providers, into: "") }
             .onChange(of: selection) { _, path in
-                guard let path, let node = find(path, in: workspace.tree), !node.isDirectory else { return }
-                workspace.openFile(path)
+                guard let path, let node = find(path, in: workspace.tree) else { return }
+                if node.isDirectory {
+                    // A click on the folder row toggles it; the selection goes back to the open
+                    // file so the next click on the same folder registers again.
+                    if expanded.remove(path) == nil { expanded.insert(path) }
+                    selection = workspace.activePath
+                } else {
+                    workspace.openFile(path)
+                }
             }
             .onChange(of: workspace.activePath) { _, path in
                 if selection != path { selection = path }
@@ -118,6 +136,26 @@ struct FileTreePanel: View {
         .overlay {
             if dropTargeted { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2).padding(4) }
         }
+    }
+
+    /// Instructions for coding agents: kept out of the file list, opened from their own menu.
+    private static let agentFiles = ["AGENTS.md", "CLAUDE.md"]
+
+    private var agentMenu: some View {
+        Menu {
+            ForEach(Self.agentFiles, id: \.self) { name in
+                if workspace.tree.children?.contains(where: { $0.relPath == name }) == true {
+                    Button("Open \(name)") { workspace.openFile(name) }
+                } else {
+                    Button("Create \(name)") { workspace.createFile(named: name, in: "") }
+                }
+            }
+        } label: {
+            Image(systemName: "sparkles")
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Agent Instructions (AGENTS.md, CLAUDE.md)")
     }
 
     private func find(_ path: String, in node: FileNode) -> FileNode? {
@@ -150,6 +188,15 @@ struct FileTreePanel: View {
                 workspace.rename(node.relPath, to: name)
             }
         }
+        Menu("Move To") {
+            Button("Project Folder") { workspace.move(node.relPath, into: "") }
+                .disabled(!node.relPath.contains("/"))
+            Divider()
+            ForEach(folders(in: workspace.tree).filter { $0 != node.relPath && !$0.hasPrefix(node.relPath + "/") }, id: \.self) { folder in
+                Button(folder) { workspace.move(node.relPath, into: folder) }
+                    .disabled((node.relPath as NSString).deletingLastPathComponent == folder)
+            }
+        }
         Button("Copy Path") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(node.relPath, forType: .string)
@@ -157,6 +204,10 @@ struct FileTreePanel: View {
         Button("Reveal in Finder") { workspace.reveal(node.relPath) }
         Divider()
         Button("Move to Trash", role: .destructive) { workspace.trash(node.relPath) }
+    }
+
+    private func folders(in node: FileNode) -> [String] {
+        (node.children ?? []).filter(\.isDirectory).flatMap { [$0.relPath] + folders(in: $0) }
     }
 
     private func newFile(in directory: String) {
@@ -191,18 +242,51 @@ struct FileTreePanel: View {
             }
         }
         group.notify(queue: .main) {
-            let rootPath = workspace.root.standardizedFileURL.path + "/"
-            // Ignore drags that originate inside the project itself.
-            let external = urls.filter { !$0.standardizedFileURL.path.hasPrefix(rootPath) }
+            dropFolder = nil
+            let rootPath = workspace.root.resolvingSymlinksInPath().path + "/"
+            var external: [URL] = []
+            for url in urls {
+                let path = url.resolvingSymlinksInPath().path
+                // Items from the project itself are moved; everything else is copied in.
+                if path.hasPrefix(rootPath) {
+                    workspace.move(String(path.dropFirst(rootPath.count)), into: directory)
+                } else {
+                    external.append(url)
+                }
+            }
             if !external.isEmpty { workspace.importFiles(external, into: directory) }
+            if !directory.isEmpty { expanded.insert(directory) }
         }
         return true
+    }
+}
+
+/// Like OutlineGroup, but with the expanded folders in our hands so a click on a row can toggle them.
+private struct FileTreeRows<Row: View>: View {
+    let nodes: [FileNode]
+    @Binding var expanded: Set<String>
+    @ViewBuilder let row: (FileNode) -> Row
+
+    var body: some View {
+        ForEach(nodes) { node in
+            if let children = node.children {
+                DisclosureGroup(isExpanded: Binding(
+                    get: { expanded.contains(node.relPath) },
+                    set: { if $0 { expanded.insert(node.relPath) } else { expanded.remove(node.relPath) } })) {
+                    FileTreeRows(nodes: children, expanded: $expanded, row: row)
+                } label: { row(node) }
+            } else {
+                row(node)
+            }
+        }
     }
 }
 
 private struct FileRow: View {
     let node: FileNode
     let isMain: Bool
+    var isDropTarget = false
+    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -220,6 +304,12 @@ private struct FileRow: View {
                     .background(Color.accentColor, in: Capsule())
             }
         }
+        .background(isDropTarget ? Color.accentColor.opacity(0.2)
+                    : hovering ? Color.accentColor.opacity(0.12) : .clear,
+                    in: RoundedRectangle(cornerRadius: 4))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
 
@@ -229,8 +319,10 @@ struct OutlinePanel: View {
     let workspace: Workspace
     @State private var filter = ""
 
-    private var sections: [SectionNode] {
-        filter.isEmpty ? workspace.outline : workspace.outline.filter { $0.title.localizedCaseInsensitiveContains(filter) }
+    /// Filtered results are a flat list; folding only applies to the full outline.
+    private var rows: [(node: SectionNode, hasChildren: Bool, foldKey: String)] {
+        filter.isEmpty ? SectionNode.visible(workspace.outline, folded: workspace.foldedSections)
+            : workspace.outline.filter { $0.title.localizedCaseInsensitiveContains(filter) }.map { ($0, false, "") }
     }
 
     var body: some View {
@@ -243,28 +335,48 @@ struct OutlinePanel: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 6)
             Divider()
-            if sections.isEmpty {
+            if rows.isEmpty {
                 Text(workspace.outline.isEmpty ? "No sections in the main document yet." : "No sections match.")
                     .font(.callout).foregroundStyle(.secondary).padding()
                 Spacer()
             } else {
                 let minLevel = workspace.outline.map(\.level).min() ?? 0
-                List(sections) { section in
-                    Button { workspace.jump(to: section.file, line: section.line) } label: {
-                        HStack(spacing: 6) {
-                            Text(section.title.isEmpty ? "(untitled)" : section.title)
-                                .font(.system(size: 12, weight: section.level - minLevel == 0 ? .semibold : .regular))
-                                .lineLimit(1)
-                            Spacer()
-                            if section.file != workspace.config.mainFile {
-                                Text((section.file as NSString).lastPathComponent)
-                                    .font(.system(size: 10)).foregroundStyle(.tertiary)
+                List(rows, id: \.node.id) { row in
+                    let section = row.node
+                    HStack(spacing: 2) {
+                        if row.hasChildren {
+                            Button {
+                                if workspace.foldedSections.remove(row.foldKey) == nil { workspace.foldedSections.insert(row.foldKey) }
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .rotationEffect(.degrees(workspace.foldedSections.contains(row.foldKey) ? 0 : 90))
+                                    .frame(width: 14, height: 16)
+                                    .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .help(workspace.foldedSections.contains(row.foldKey) ? "Expand" : "Collapse")
+                            .accessibilityLabel(workspace.foldedSections.contains(row.foldKey) ? "Expand section" : "Collapse section")
+                        } else {
+                            Color.clear.frame(width: 14, height: 16)
                         }
-                        .padding(.leading, CGFloat(section.level - minLevel) * 14)
-                        .contentShape(Rectangle())
+                        Button { workspace.jump(to: section.file, line: section.line) } label: {
+                            HStack(spacing: 6) {
+                                Text(section.title.isEmpty ? "(untitled)" : section.title)
+                                    .font(.system(size: 12, weight: section.level - minLevel == 0 ? .semibold : .regular))
+                                    .lineLimit(1)
+                                Spacer()
+                                if section.file != workspace.config.mainFile {
+                                    Text((section.file as NSString).lastPathComponent)
+                                        .font(.system(size: 10)).foregroundStyle(.tertiary)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    .padding(.leading, CGFloat(section.level - minLevel) * 14)
                 }
                 .listStyle(.sidebar)
                 .scrollContentBackground(.hidden)
@@ -410,7 +522,7 @@ struct SearchPanel: View {
         }
         searched = true
         var found: [SearchResult] = []
-        let files = ProjectFiles.collectFiles(root: workspace.root) { ProjectFiles.searchableExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
+        let files = workspace.tree.files { ProjectFiles.searchableExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
         for file in files {
             guard let text = workspace.content(of: file) else { continue }
             for (index, line) in text.components(separatedBy: "\n").enumerated() {

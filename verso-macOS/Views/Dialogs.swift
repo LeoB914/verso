@@ -21,7 +21,7 @@ struct CommandPalette: View {
     private var items: [PaletteItem] {
         switch mode {
         case .files:
-            return ProjectFiles.collectFiles(root: workspace.root) { _ in true }.map { path in
+            return workspace.tree.files { _ in true }.map { path in
                 PaletteItem(id: path, title: (path as NSString).lastPathComponent, detail: path, symbol: FileIcon.symbol(for: path)) {
                     workspace.openFile(path)
                 }
@@ -133,7 +133,10 @@ struct CommandPalette: View {
                 workspace.setAutoCompile(!workspace.config.autoCompile)
             },
             PaletteItem(id: "synctex", title: "Jump to PDF (SyncTeX)", detail: "⌥⌘→", symbol: "arrow.right.doc.on.clipboard") { workspace.syncToPDF() },
-            PaletteItem(id: "save", title: "Save", detail: "⌘S", symbol: "square.and.arrow.down") { workspace.saveActive() },
+            PaletteItem(id: "save", title: "Save and Compile", detail: "⌘S", symbol: "square.and.arrow.down") {
+                workspace.saveActive()
+                Task { await workspace.compile() }
+            },
             PaletteItem(id: "saveAll", title: "Save All", detail: "⇧⌘S", symbol: "square.and.arrow.down.on.square") { workspace.saveAll() },
             PaletteItem(id: "goFile", title: "Go to File…", detail: "⌘P", symbol: "doc.text.magnifyingglass") { workspace.palette = .files },
             PaletteItem(id: "goSection", title: "Go to Section…", detail: "⌘R", symbol: "number") { workspace.palette = .sections },
@@ -292,8 +295,8 @@ struct HistorySheet: View {
         let overrides = workspace.dirtyOverrides()
         workspace.saveAll()
         let restored = HistoryStore.restore(root: workspace.root, snapshot: snapshot, only: file, overrides: overrides)
-        workspace.reloadOpenDocuments(restored)
         workspace.refreshTree()
+        workspace.reloadOpenDocuments(restored)
         load()
     }
 }
@@ -483,9 +486,11 @@ struct TableSheet: View {
 struct SettingsView: View {
     @Bindable private var settings = AppSettings.shared
     @Bindable private var model = AppModel.shared
+    @AppStorage(SettingsView.tabKey) private var tab = "general"
+    static let tabKey = "settingsTab"
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             Form {
                 Toggle("Save automatically", isOn: $settings.autosaveEnabled)
                 Stepper("Autosave delay: \(settings.autosaveDelayMs) ms", value: $settings.autosaveDelayMs, in: 200...30_000, step: 100)
@@ -500,6 +505,7 @@ struct SettingsView: View {
                             panel.canChooseDirectories = true
                             panel.canChooseFiles = false
                             panel.canCreateDirectories = true
+                            panel.directoryURL = settings.effectiveProjectDirectory
                             if panel.runModal() == .OK, let url = panel.url { settings.defaultProjectDir = url.path }
                         }
                     }
@@ -513,6 +519,7 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("General", systemImage: "gearshape") }
+            .tag("general")
 
             Form {
                 Picker("Font", selection: $settings.editorFontName) {
@@ -534,6 +541,7 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("Editor", systemImage: "character.cursor.ibeam") }
+            .tag("editor")
 
             Form {
                 Picker("Default compiler for new projects", selection: $settings.defaultCompiler) {
@@ -544,11 +552,14 @@ struct SettingsView: View {
                 Toggle("Enable shell escape for new projects", isOn: $settings.shellEscapeDefault)
                 if let workspace = model.workspace {
                     Section("Current project: \(workspace.name)") {
+                        Picker("TeX engine", selection: Binding(get: { workspace.config.compiler }, set: { workspace.setCompiler($0) })) {
+                            ForEach(Compiler.allCases) { Text($0.displayName).tag($0) }
+                        }
                         Toggle("Shell escape (-shell-escape, needed by minted)", isOn: Binding(
                             get: { workspace.config.shellEscape },
                             set: { workspace.config.shellEscape = $0; workspace.saveConfig() }))
                         Picker("Main file", selection: Binding(get: { workspace.config.mainFile }, set: { workspace.setMainFile($0) })) {
-                            ForEach(ProjectFiles.collectFiles(root: workspace.root) { $0.hasSuffix(".tex") }, id: \.self) { Text($0).tag($0) }
+                            ForEach(workspace.tree.files { $0.hasSuffix(".tex") }, id: \.self) { Text($0).tag($0) }
                         }
                     }
                 }
@@ -572,6 +583,7 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("Compiler", systemImage: "hammer") }
+            .tag("compiler")
         }
         .frame(width: 560, height: 520)
     }

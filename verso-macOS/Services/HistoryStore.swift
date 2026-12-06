@@ -22,6 +22,9 @@ nonisolated enum HistoryStore {
     private static let textExtensions: Set<String> = ["tex", "ltx", "sty", "cls", "bib", "txt", "md", "csv", "tikz", "json", "cfg"]
     private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "svg", "webp"]
     private static let lock = NSLock()
+    /// "path|size|modification date" → blob hash of images already stored, so a snapshot
+    /// does not read, encode and hash every unchanged image again (guarded by `lock`).
+    private static var imageDigests: [String: String] = [:]
 
     static func projectId(_ root: String) -> String {
         let digest = SHA256.hash(data: Data(root.utf8))
@@ -87,13 +90,25 @@ nonisolated enum HistoryStore {
         for (rel, content) in files { stored[rel] = storeBlob(key, content) }
         var storedImages: [String: String] = [:]
         for rel in collect(root, extensions: imageExtensions) {
-            guard let data = try? Data(contentsOf: root.appendingPathComponent(rel)), data.count <= 10_000_000 else { continue }
-            storedImages[rel] = storeBlob(key, data.base64EncodedString())
+            let url = root.appendingPathComponent(rel)
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let size = attributes?[.size] as? Int ?? 0
+            guard size <= 10_000_000, let fileStamp = ProjectFiles.fileStamp(for: url) else { continue }
+            let stamp = url.path + "|" + fileStamp
+            if let digest = imageDigests[stamp],
+               FileManager.default.fileExists(atPath: blobs(key).appendingPathComponent(digest + ".gz").path) {
+                storedImages[rel] = digest
+                continue
+            }
+            guard let data = try? Data(contentsOf: url), data.count <= 10_000_000 else { continue }
+            let digest = storeBlob(key, data.base64EncodedString())
+            imageDigests[stamp] = digest
+            storedImages[rel] = digest
         }
 
         var snapshots = list(key)
-        // Periodic and on-open snapshots only record actual changes.
-        if [autoReason, "Opened project"].contains(reason), label == nil, let latest = snapshots.last,
+        // Periodic, on-open and after-compile snapshots only record actual changes.
+        if [autoReason, "Opened project", "Compiled"].contains(reason), label == nil, let latest = snapshots.last,
            latest.files == stored, (latest.images ?? [:]) == storedImages {
             return latest
         }

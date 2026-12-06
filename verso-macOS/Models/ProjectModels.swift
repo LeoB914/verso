@@ -2,14 +2,23 @@ import Foundation
 
 /// Locations of app data (`~/Library/Application Support/Verso`).
 nonisolated enum AppPaths {
+    /// Tests (and the app instance hosting them) get throwaway folders instead of the user's data.
+    static let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    private static let base = isTesting
+        ? FileManager.default.temporaryDirectory.appendingPathComponent("verso-tests-\(UUID().uuidString)", isDirectory: true)
+        : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+
     static var supportDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("Verso", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
     static var registryFile: URL { supportDirectory.appendingPathComponent("projects.json") }
+    /// Settings file of Verso 1.0 (Electron), read once to take over its project list.
+    static var legacyConfigFile: URL { supportDirectory.appendingPathComponent("config.json") }
+    /// Written after the one-time 1.0 project-list import, so removed projects stay removed.
+    static var legacyMigrationMarker: URL { supportDirectory.appendingPathComponent(".legacy-projects-imported") }
     static var userTemplatesDirectory: URL { supportDirectory.appendingPathComponent("templates", isDirectory: true) }
     static var historyDirectory: URL { supportDirectory.appendingPathComponent("history", isDirectory: true) }
 }
@@ -22,6 +31,8 @@ struct ProjectConfig: Codable, Equatable {
     var spellLanguage: String = "en"
     var autoCompile: Bool = false
     var spellEnabled: Bool = true
+    /// Set once the settings of Verso 1.0 were merged, so a later default value is not overwritten again.
+    var migratedFromOpenLeaf: Bool = false
 
     init() {}
 
@@ -35,6 +46,7 @@ struct ProjectConfig: Codable, Equatable {
         spellLanguage = ["en", "de"].contains(language) ? language : "en"
         autoCompile = (try? c.decode(Bool.self, forKey: .autoCompile)) ?? false
         spellEnabled = (try? c.decode(Bool.self, forKey: .spellEnabled)) ?? true
+        migratedFromOpenLeaf = (try? c.decode(Bool.self, forKey: .migratedFromOpenLeaf)) ?? false
     }
 
     /// Folder for project settings and build output inside every project.
@@ -49,7 +61,33 @@ struct ProjectConfig: Codable, Equatable {
     }
 
     static func read(root: URL) -> ProjectConfig? {
-        guard var data = try? Data(contentsOf: configURL(root: root)) else { return nil }
+        let current = decode(configURL(root: root))
+        if current?.migratedFromOpenLeaf == true { return current }
+        // Verso 1.0 (Electron) kept the same settings in .openleaf/project.json.
+        let legacyURL = root.appendingPathComponent(".openleaf").appendingPathComponent("project.json")
+        guard let legacy = decode(legacyURL) else { return current }
+
+        // A .verso/project.json written by 1.1.0 has no migration marker. Keep values the
+        // user changed there, take the rest from the 1.0 config, and remember the merge.
+        var merged = legacy
+        merged.migratedFromOpenLeaf = true
+        if let current {
+            let defaults = ProjectConfig()
+            let detectedMain = detectMainFile(root: root)
+            if !current.mainFile.isEmpty, current.mainFile != detectedMain {
+                merged.mainFile = current.mainFile
+            }
+            if current.compiler != defaults.compiler { merged.compiler = current.compiler }
+            if current.shellEscape != defaults.shellEscape { merged.shellEscape = current.shellEscape }
+            if current.spellLanguage != defaults.spellLanguage { merged.spellLanguage = current.spellLanguage }
+            if current.autoCompile != defaults.autoCompile { merged.autoCompile = current.autoCompile }
+            if current.spellEnabled != defaults.spellEnabled { merged.spellEnabled = current.spellEnabled }
+        }
+        return merged
+    }
+
+    private static func decode(_ url: URL) -> ProjectConfig? {
+        guard var data = try? Data(contentsOf: url) else { return nil }
         if data.starts(with: [0xEF, 0xBB, 0xBF]) { data.removeFirst(3) }
         return try? JSONDecoder().decode(ProjectConfig.self, from: data)
     }
@@ -92,10 +130,17 @@ struct RegistryEntry: Codable, Identifiable, Equatable {
     var lastOpened: Double
     var tags: [String]
     var uiState: ProjectUIState?
+    /// Set when the folder was discovered in the default project folder but never opened.
+    var addedAt: Double? = nil
 
     var id: String { path }
     var exists: Bool { FileManager.default.fileExists(atPath: path) }
     var lastOpenedDate: Date { Date(timeIntervalSince1970: lastOpened / 1000) }
+    var activityDate: Date? {
+        if lastOpened > 0 { return lastOpenedDate }
+        return addedAt.map { Date(timeIntervalSince1970: $0 / 1000) }
+    }
+    var sortDate: Double { lastOpened > 0 ? lastOpened : (addedAt ?? 0) }
 }
 
 /// Layout and open tabs, persisted per project.
@@ -114,22 +159,106 @@ final class ProjectRegistry {
     static let shared = ProjectRegistry()
 
     private(set) var entries: [RegistryEntry] = []
+    /// Paths the user removed from the list; auto-discovery must not add them again.
+    private var ignoredPaths: Set<String> = []
 
-    private init() { load() }
+    private let registryFile: URL
+    private let legacyConfigFile: URL
+    private let migrationMarker: URL
+    private var ignoredFile: URL { URL(fileURLWithPath: registryFile.path + ".ignored") }
 
-    func load() {
-        guard let data = try? Data(contentsOf: AppPaths.registryFile),
-              let decoded = try? JSONDecoder().decode([RegistryEntry].self, from: data) else {
-            entries = []
-            return
-        }
-        entries = dedupe(decoded)
+    private init() {
+        registryFile = AppPaths.registryFile
+        legacyConfigFile = AppPaths.legacyConfigFile
+        migrationMarker = AppPaths.legacyMigrationMarker
+        load()
     }
 
-    private func persist() {
-        if let data = try? JSONEncoder().encode(entries) {
-            try? data.write(to: AppPaths.registryFile, options: .atomic)
+    /// Isolated registry for tests.
+    init(registryFile: URL, legacyConfigFile: URL, migrationMarker: URL) {
+        self.registryFile = registryFile
+        self.legacyConfigFile = legacyConfigFile
+        self.migrationMarker = migrationMarker
+        load()
+    }
+
+    func load() {
+        let data = try? Data(contentsOf: registryFile)
+        entries = data.flatMap { try? JSONDecoder().decode([RegistryEntry].self, from: $0) }.map(dedupe) ?? []
+        ignoredPaths = ((try? Data(contentsOf: ignoredFile))
+            .flatMap { try? JSONDecoder().decode([String].self, from: $0) })
+            .map(Set.init) ?? []
+        entries.removeAll { ignoredPaths.contains($0.path) }
+        guard !FileManager.default.fileExists(atPath: migrationMarker.path) else { return }
+
+        // First start after updating from 1.0: merge its project list once. The marker keeps
+        // projects removed later from coming back on the next start.
+        let legacy = Self.legacyEntries(configFile: legacyConfigFile)
+        if !legacy.isEmpty {
+            entries = dedupe(entries + legacy)
+            if persist() { try? Data().write(to: migrationMarker) }
         }
+    }
+
+    /// Projects from the `projects` key of Verso 1.0's `config.json` (its pane layout is dropped).
+    static func legacyEntries(configFile: URL) -> [RegistryEntry] {
+        struct Legacy: Decodable {
+            struct Project: Decodable { var path: String; var name: String?; var lastOpened: Double?; var tags: [String]? }
+            var projects: [Project]
+        }
+        guard let data = try? Data(contentsOf: configFile),
+              let legacy = try? JSONDecoder().decode(Legacy.self, from: data) else { return [] }
+        return legacy.projects.map {
+            RegistryEntry(path: $0.path, name: $0.name ?? ($0.path as NSString).lastPathComponent,
+                          lastOpened: $0.lastOpened ?? 0, tags: $0.tags ?? [], uiState: nil)
+        }
+    }
+
+    @discardableResult
+    private func persist() -> Bool {
+        guard let data = try? JSONEncoder().encode(entries) else { return false }
+        do {
+            try data.write(to: registryFile, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func persistIgnored() {
+        if let data = try? JSONEncoder().encode(ignoredPaths.sorted()) {
+            try? data.write(to: ignoredFile, options: .atomic)
+        }
+    }
+
+    /// Add project folders that appeared in the default project folder.
+    func discoverProjects(in directory: URL) async {
+        let folders = await Task.detached(priority: .utility) {
+            Self.discoverableProjectFolders(in: directory)
+        }.value
+        var known = Set(entries.map(\.path))
+        let now = Date().timeIntervalSince1970 * 1000
+        var added = false
+        for url in folders {
+            let path = Self.canonical(url.path)
+            guard !ignoredPaths.contains(path), known.insert(path).inserted else { continue }
+            entries.append(RegistryEntry(path: path, name: (path as NSString).lastPathComponent,
+                                         lastOpened: 0, tags: [], uiState: nil, addedAt: now))
+            added = true
+        }
+        if added { persist() }
+    }
+
+    /// Every visible subfolder of the project folder is a project: `Open Folder…` accepts
+    /// any folder too, so an empty or not-yet-TeX folder belongs on the dashboard as well.
+    nonisolated static func discoverableProjectFolders(in directory: URL) -> [URL] {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
+                                                    options: [.skipsHiddenFiles]) else { return [] }
+        return urls.filter { url in
+            var isDirectory: ObjCBool = false
+            return fm.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
     static func canonical(_ path: String) -> String { canonicalPath(path) }
@@ -167,13 +296,16 @@ final class ProjectRegistry {
             entries.append(RegistryEntry(path: canonical, name: (canonical as NSString).lastPathComponent,
                                          lastOpened: now, tags: [], uiState: nil))
         }
+        if ignoredPaths.remove(canonical) != nil { persistIgnored() }
         persist()
     }
 
     func remove(_ path: String) {
         let canonical = Self.canonical(path)
         entries.removeAll { $0.path == canonical }
+        ignoredPaths.insert(canonical)
         persist()
+        persistIgnored()
     }
 
     func setTags(_ path: String, tags: [String]) {
@@ -205,6 +337,10 @@ final class ProjectRegistry {
             register(new)
         }
         entries = dedupe(entries)
+        if ignoredPaths.remove(old) != nil {
+            ignoredPaths.insert(new)
+            persistIgnored()
+        }
         persist()
         HistoryStore.moveHistory(from: old, to: new)
     }
@@ -240,8 +376,11 @@ final class ProjectRegistry {
     }
 
     func trash(_ path: String) throws {
+        let canonical = Self.canonical(path)
         try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
         remove(path)
+        // The folder is gone; if it is restored from the Trash, auto-discovery may show it again.
+        if ignoredPaths.remove(canonical) != nil { persistIgnored() }
     }
 }
 
