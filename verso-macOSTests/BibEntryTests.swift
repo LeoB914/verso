@@ -19,10 +19,40 @@ struct BibEntryTests {
         #expect(entry.author == "World Health Organization and Doe, Jáne")
     }
 
+    @Test func keepsCorporateAuthorsWithAndWhole() {
+        let entry = BibParser.parse("@report{r, author = {{Research and Development} and Doe, Jane}, year = 2020}")[0]
+        #expect(entry.summary == "Research and Development & Doe (2020)")
+    }
+
     @Test func decodesLatexAccents() {
         let entry = BibParser.parse(#"@book{m, author = {M{\"u}ller, Hans}, title = {\'{E}t\'e in Stra\ss e {\o}st, \c{C}a\u{g}lar, \'{\i}, \cite{x}}, year = 2020}"#)[0]
         #expect(entry.summary == "Müller (2020)")
         #expect(entry.title == #"Été in Straße øst, Çağlar, í, \citex"#)
+    }
+
+    @Test func leavesEscapesInURLsAndPathsAlone() {
+        let entry = BibParser.parse(#"@online{x, title={A \~{n} title}, url={https://example.com/\~smith}, doi={10.1/\~x}, file={/tmp/\~smith}}"#)[0]
+        #expect(entry.title == "A ñ title")
+        #expect(entry.fields["url"] == #"https://example.com/\~smith"#)
+        #expect(entry.fields["doi"] == #"10.1/\~x"#)
+        #expect(entry.fields["file"] == #"/tmp/\~smith"#)
+    }
+
+    @Test func leavesURLCommandsInsideTextAlone() {
+        let entry = BibParser.parse(#"@misc{x, title={See \url{https://example.com/\~smith}}, note={\href{https://example.com/\~smith}{H\~{o}me}}}"#)[0]
+        #expect(entry.title.contains(#"\~smith"#))
+        #expect(!entry.title.contains("ũ"))
+        #expect(entry.fields["note"]?.contains("Hõme") == true)
+        #expect(entry.fields["note"]?.contains(#"\~smith"#) == true)
+    }
+
+    @Test func generatedKeysKeepTransliteratedLetters() {
+        let entry = BibParser.parse(#"@book{x, author={M{\"u}ller, Hans}, title={{\'E}tude}, year={2020}}"#)[0]
+        let key = BibParser.generateKey(author: entry.fields["author"] ?? "", year: entry.year, title: entry.title)
+        #expect(key == "muller2020etude")
+        #expect(BibParser.generateKey(author: "Müller", year: "2020", title: "Test")
+                != BibParser.generateKey(author: "Möller", year: "2020", title: "Test"))
+        #expect(BibParser.generateKey(author: "{\\AA}ngstr{\\o}m", year: "2020", title: "Test") == "angstrom2020test")
     }
 
     @Test func fallsBackToTitleThenKey() {

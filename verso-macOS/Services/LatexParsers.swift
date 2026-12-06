@@ -587,7 +587,8 @@ nonisolated struct BibEntry: Identifiable, Hashable {
     var summary: String {
         var prefix: [String] = []
         if !names.isEmpty {
-            let names = self.names.components(separatedBy: " and ").filter { $0.trimmingCharacters(in: .whitespaces) != "others" }
+            let allNames = Self.splitNames(self.names)
+            let names = allNames.filter { $0.trimmingCharacters(in: .whitespaces) != "others" }
             let last = names.map { raw -> String in
                 let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 // "{World Health Organization}" is one corporate name; "Knuth, Donald" or "Donald Knuth" → Knuth.
@@ -596,12 +597,34 @@ nonisolated struct BibEntry: Identifiable, Hashable {
                 return family.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "")
                     .trimmingCharacters(in: .whitespaces)
             }
-            let etAl = names.count > 2 || self.names.range(of: #"\band\s+others\b"#, options: .regularExpression) != nil
+            let etAl = names.count > 2 || allNames.count != names.count
             if let first = last.first { prefix.append(etAl ? "\(first) et al." : last.joined(separator: " & ")) }
         }
         if !year.isEmpty { prefix.append("(\(year))") }
         let head = prefix.joined(separator: " ")
         return head.isEmpty ? (title.isEmpty ? key : title) : head
+    }
+
+    /// Split on ` and ` only outside braces: `{Barnes and Noble}` is one corporate author.
+    static func splitNames(_ value: String) -> [String] {
+        var result: [String] = []
+        var depth = 0
+        var start = value.startIndex
+        var index = value.startIndex
+        while index < value.endIndex {
+            let char = value[index]
+            if char == "{" { depth += 1 }
+            else if char == "}" { depth = max(0, depth - 1) }
+            else if depth == 0, value[index...].hasPrefix(" and ") {
+                result.append(String(value[start..<index]))
+                index = value.index(index, offsetBy: 5)
+                start = index
+                continue
+            }
+            index = value.index(after: index)
+        }
+        result.append(String(value[start...]))
+        return result
     }
 }
 
@@ -678,7 +701,8 @@ nonisolated enum BibParser {
                     value = string(start, end)
                     cursor = end
                 }
-                fields[name] = cleanValue(value, keepBraces: name == "author" || name == "editor")
+                fields[name] = cleanValue(value, keepBraces: name == "author" || name == "editor",
+                                           decodeText: !Self.literalFields.contains(name))
                 if let next = firstIndex(of: comma, from: cursor, before: groupEnd) { cursor = next + 1 } else { cursor = groupEnd }
             }
             entries.append(BibEntry(type: type, key: key, fields: fields, line: line, file: file))
@@ -687,8 +711,11 @@ nonisolated enum BibParser {
         return entries
     }
 
-    static func cleanValue(_ value: String, keepBraces: Bool = false) -> String {
-        let decoded = decodeAccents(value)
+    /// Fields where `\~`, `\_`, … are literal escapes, not accents (URLs, paths, DOIs).
+    private static let literalFields: Set<String> = ["url", "doi", "file", "eprint", "path", "uri", "pdf"]
+
+    static func cleanValue(_ value: String, keepBraces: Bool = false, decodeText: Bool = true) -> String {
+        let decoded = decodeText ? decodeAccents(value) : value
         return (keepBraces ? decoded : decoded.replacingOccurrences(of: "[{}]", with: "", options: .regularExpression))
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
@@ -704,8 +731,36 @@ nonisolated enum BibParser {
     private static let letterCommand = NSRegularExpression(#"\\(ss|ae|AE|oe|OE|aa|AA|o|O|l|L)(?![A-Za-z]) *"#)
     private static let letter = ["ss": "ß", "ae": "æ", "AE": "Æ", "oe": "œ", "OE": "Œ", "aa": "å", "AA": "Å",
                                  "o": "ø", "O": "Ø", "l": "ł", "L": "Ł"]
+    private static let specialLetter: [Character: String] = [
+        "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ø": "o", "Ø": "O",
+        "ł": "l", "Ł": "L", "ð": "d", "Ð": "D", "þ": "th", "Þ": "Th",
+    ]
+
+    /// ASCII transliteration for citation keys: `M{ü}ller` → `muller`, `{\\AA}`/`Å` → `a`.
+    private static func asciiFold(_ value: String) -> String {
+        let folded = value.folding(options: [.diacriticInsensitive, .widthInsensitive], locale: nil)
+        return folded.reduce(into: "") { $0 += specialLetter[$1] ?? String($1) }
+    }
+
+    private static let verbatimCommand = NSRegularExpression(#"\\(?:url|path)\{[^}]*\}|\\href\{[^}]*\}"#)
 
     private static func decodeAccents(_ value: String) -> String {
+        guard value.contains("\\") else { return value }
+        // `\url{…}`, `\path{…}` and the URL argument of `\href{…}{…}` are verbatim, not accents.
+        let result = NSMutableString(string: value)
+        var protected: [(token: String, value: String)] = []
+        let matches = verbatimCommand.matches(in: value, range: NSRange(location: 0, length: result.length)).reversed()
+        for match in matches {
+            let token = "\u{0}\(protected.count)\u{0}"
+            protected.append((token, result.substring(with: match.range)))
+            result.replaceCharacters(in: match.range, with: token)
+        }
+        var decoded = decodeAccentsUnprotected(result as String)
+        for (token, original) in protected { decoded = decoded.replacingOccurrences(of: token, with: original) }
+        return decoded
+    }
+
+    private static func decodeAccentsUnprotected(_ value: String) -> String {
         guard value.contains("\\") else { return value }
         let accented = replace(accentCommand, in: value) { g in
             let base = g[2] + g[3]
@@ -727,12 +782,12 @@ nonisolated enum BibParser {
 
     /// `knuth1984texbook` style key.
     static func generateKey(author: String, year: String, title: String) -> String {
-        let first = author.components(separatedBy: " and ").first ?? "unknown"
+        let first = BibEntry.splitNames(decodeAccents(author)).first ?? "unknown"
         let last = first.contains(",") ? String(first.split(separator: ",")[0]) : (first.split(separator: " ").last.map(String.init) ?? "unknown")
-        let cleanAuthor = last.filter { $0.isLetter && $0.isASCII }.lowercased()
+        let cleanAuthor = asciiFold(last).filter { $0.isLetter && $0.isASCII }.lowercased()
         let cleanYear = String(year.filter(\.isNumber).prefix(4))
         let stop: Set<String> = ["the", "a", "an", "on", "of", "in", "and"]
-        let word = title.replacingOccurrences(of: #"[{}\\]"#, with: "", options: .regularExpression)
+        let word = asciiFold(decodeAccents(title)).replacingOccurrences(of: #"[{}\\]"#, with: "", options: .regularExpression)
             .split(separator: " ").map(String.init)
             .first { $0.contains(where: \.isLetter) && !stop.contains($0.lowercased()) } ?? ""
         return (cleanAuthor.isEmpty ? "unknown" : cleanAuthor) + cleanYear + word.filter { $0.isLetter && $0.isASCII }.lowercased()
