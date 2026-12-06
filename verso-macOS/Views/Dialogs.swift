@@ -133,7 +133,10 @@ struct CommandPalette: View {
                 workspace.setAutoCompile(!workspace.config.autoCompile)
             },
             PaletteItem(id: "synctex", title: "Jump to PDF (SyncTeX)", detail: "⌥⌘→", symbol: "arrow.right.doc.on.clipboard") { workspace.syncToPDF() },
-            PaletteItem(id: "save", title: "Save", detail: "⌘S", symbol: "square.and.arrow.down") { workspace.saveActive() },
+            PaletteItem(id: "save", title: "Save and Compile", detail: "⌘S", symbol: "square.and.arrow.down") {
+                workspace.saveActive()
+                Task { await workspace.compile() }
+            },
             PaletteItem(id: "saveAll", title: "Save All", detail: "⇧⌘S", symbol: "square.and.arrow.down.on.square") { workspace.saveAll() },
             PaletteItem(id: "goFile", title: "Go to File…", detail: "⌘P", symbol: "doc.text.magnifyingglass") { workspace.palette = .files },
             PaletteItem(id: "goSection", title: "Go to Section…", detail: "⌘R", symbol: "number") { workspace.palette = .sections },
