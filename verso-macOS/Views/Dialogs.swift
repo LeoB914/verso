@@ -292,8 +292,8 @@ struct HistorySheet: View {
         let overrides = workspace.dirtyOverrides()
         workspace.saveAll()
         let restored = HistoryStore.restore(root: workspace.root, snapshot: snapshot, only: file, overrides: overrides)
-        workspace.reloadOpenDocuments(restored)
         workspace.refreshTree()
+        workspace.reloadOpenDocuments(restored)
         load()
     }
 }

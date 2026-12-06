@@ -476,8 +476,9 @@ final class Workspace {
             try FileManager.default.moveItem(at: from, to: to)
             for document in documents { if let path = moved(document.relPath) { document.relPath = path } }
             if let active = activePath, let path = moved(active) { activePath = path }
-            if let main = moved(config.mainFile) { setMainFile(main) }
+            let main = moved(config.mainFile)
             refreshTree()
+            if let main { setMainFile(main) } else { reindex() }
             persistUIState()
         } catch {
             app.showError(error.localizedDescription)
@@ -977,7 +978,37 @@ nonisolated struct ProjectIndex {
     /// Files that hold only a figure (TikZ, pgfplots, …) → the `\input` line that includes them.
     var figureIncludes: [String: (file: String, line: Int)] = [:]
 
-    static let indexedExtensions: Set<String> = ["tex", "ltx", "sty", "cls", "bib"]
+    static let indexedExtensions: Set<String> = ["tex", "ltx", "sty", "cls", "tikz", "bib"]
+
+    /// A file that only wraps a figure/TikZ picture (plus comments and layout commands).
+    /// Prose around a figure makes it a normal chapter, not a figure file.
+    private static let figureIndicator = #"\\begin\{(?:tikzpicture|circuitikz|axis|figure\*?|subfigure|wrapfigure)\}|\\includegraphics(?:\[[^\]]*\])?\{[^}]*\}"#
+
+    private static func isFigureOnly(_ text: String, file: String) -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if (file as NSString).pathExtension.lowercased() == "tikz" { return true }
+        guard text.range(of: figureIndicator, options: .regularExpression) != nil else { return false }
+        var rest = text.replacingOccurrences(of: #"(?m)(?<!\\)%.*$"#, with: "", options: .regularExpression)
+        let patterns = [
+            #"\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}"#,
+            #"\\begin\{circuitikz\}[\s\S]*?\\end\{circuitikz\}"#,
+            #"\\begin\{axis\}[\s\S]*?\\end\{axis\}"#,
+            #"\\begin\{figure\*?\}[\s\S]*?\\end\{figure\*?\}"#,
+            #"\\begin\{subfigure\}[\s\S]*?\\end\{subfigure\}"#,
+            #"\\begin\{wrapfigure\}[\s\S]*?\\end\{wrapfigure\}"#,
+            #"\\includegraphics(?:\[[^\]]*\])?\{[^}]*\}"#,
+            #"\\caption(?:\[[^\]]*\])?\{[^}]*\}"#,
+            #"\\label\{[^}]*\}"#,
+            #"\\centering\b"#,
+            #"\\documentclass(?:\[[^\]]*\])?\{[^}]*\}"#,
+            #"\\usepackage(?:\[[^\]]*\])?\{[^}]*\}"#,
+            #"\\begin\{document\}|\\end\{document\}"#,
+        ]
+        for pattern in patterns {
+            rest = rest.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        return rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     /// `openTexts` (relPath → text) overrides the disk content of open tabs. `files` (from
     /// the file tree) saves a walk over the disk; `cache` skips files that did not change.
@@ -987,10 +1018,10 @@ nonisolated struct ProjectIndex {
             var structure: DocumentStructure
             var isFigure: Bool
         }
-        func parse(_ text: String) -> Parsed {
+        func parse(_ text: String, file: String) -> Parsed {
             let structure = LatexStructure.parse(text)
-            let isFigure = structure.sections.isEmpty
-                && text.range(of: #"\\begin\{(figure\*?|subfigure|wrapfigure|tikzpicture|circuitikz)\}"#, options: .regularExpression) != nil
+            let ext = (file as NSString).pathExtension.lowercased()
+            let isFigure = ["tex", "ltx", "tikz"].contains(ext) && Self.isFigureOnly(text, file: file)
             return Parsed(structure: structure, isFigure: isFigure)
         }
         /// Open buffers are parsed as they are; files on disk only when they changed.
@@ -1005,8 +1036,9 @@ nonisolated struct ProjectIndex {
         var definitions = Set<DefinitionEntry>()
         var structures: [String: DocumentStructure] = [:]
         var figureFiles = Set<String>()
+        var ambiguousFigures = Set<String>()
         for file in texFiles {
-            guard let parsed = cached(file, parse) else { continue }
+            guard let parsed = cached(file, { parse($0, file: file) }) else { continue }
             let structure = parsed.structure
             structures[file] = structure
             if parsed.isFigure { figureFiles.insert(file) }
@@ -1042,7 +1074,16 @@ nonisolated struct ProjectIndex {
                     sectionIndex += 1
                 } else {
                     if let target = resolveInput(inputs[inputIndex].key, from: file) {
-                        if figureFiles.contains(target) { index.figureIncludes[target] = (file, inputs[inputIndex].line) }
+                        if figureFiles.contains(target), !ambiguousFigures.contains(target) {
+                            // The same figure file included twice cannot be told apart from
+                            // SyncTeX's file path, so leave the click inside the figure file.
+                            if index.figureIncludes[target] != nil {
+                                index.figureIncludes.removeValue(forKey: target)
+                                ambiguousFigures.insert(target)
+                            } else {
+                                index.figureIncludes[target] = (file, inputs[inputIndex].line)
+                            }
+                        }
                         visit(target)
                     }
                     inputIndex += 1

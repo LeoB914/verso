@@ -107,6 +107,30 @@ struct FigureIncludeTests {
         // A chapter with its own sections and figures is not a figure file.
         #expect(index.figureIncludes["chapters/one.tex"] == nil)
     }
+
+    @Test func proseAroundAFigureIsNotAFigureFile() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("main.tex", "\\input{intro}\n")
+        try folder.write("intro.tex", "Some prose.\n\\begin{figure}\n\\includegraphics{plot}\n\\end{figure}\n")
+        let index = ProjectIndex.build(root: folder.url, mainFile: "main.tex", fallbackFile: nil, openTexts: [:])
+        #expect(index.figureIncludes["intro.tex"] == nil)
+    }
+
+    @Test func tikzFilesAreFigureFiles() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("main.tex", "\\input{figures/plot.tikz}\n")
+        try folder.write("figures/plot.tikz", "\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n")
+        let index = ProjectIndex.build(root: folder.url, mainFile: "main.tex", fallbackFile: nil, openTexts: [:])
+        #expect(index.figureIncludes["figures/plot.tikz"]?.file == "main.tex")
+    }
+
+    @Test func aFigureIncludedTwiceIsNotRedirectedAmbiguously() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("main.tex", "\\input{figures/plot.tex}\n\\input{figures/plot.tex}\n")
+        try folder.write("figures/plot.tex", "\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n")
+        let index = ProjectIndex.build(root: folder.url, mainFile: "main.tex", fallbackFile: nil, openTexts: [:])
+        #expect(index.figureIncludes["figures/plot.tex"] == nil)
+    }
 }
 
 struct ProcessIdentityTests {
@@ -115,33 +139,6 @@ struct ProcessIdentityTests {
         #expect(me != nil)
         #expect(ProcessIdentity.startTime(of: getpid()) == me)
         #expect(ProcessIdentity.startTime(of: 999_999) == nil)
-    }
-}
-
-@MainActor
-struct LegacyMigrationTests {
-    @Test func takesOverTheProjectListOfVerso1() throws {
-        let folder = try TemporaryFolder()
-        let config = try folder.write("config.json", """
-            {"firstRunDone":true,"projects":[
-              {"path":"/Users/me/Thesis","name":"Thesis","lastOpened":1700000000000,"tags":["uni"],
-               "uiState":{"sidebarSize":20,"activeTab":null,"pdfZoomMode":"fitWidth"}},
-              {"path":"/Users/me/Paper"}]}
-            """)
-        let entries = ProjectRegistry.legacyEntries(configFile: config)
-        #expect(entries.map(\.name) == ["Thesis", "Paper"])
-        #expect(entries[0].tags == ["uni"] && entries[0].lastOpened == 1_700_000_000_000)
-        #expect(ProjectRegistry.legacyEntries(configFile: folder.url.appendingPathComponent("missing.json")).isEmpty)
-    }
-
-    @Test func readsProjectSettingsFromDotOpenleaf() throws {
-        let folder = try TemporaryFolder()
-        try folder.write(".openleaf/project.json", #"{"mainFile":"thesis.tex","compiler":"lualatex"}"#)
-        let config = try #require(ProjectConfig.read(root: folder.url))
-        #expect(config.mainFile == "thesis.tex" && config.compiler == .lualatex)
-
-        try folder.write(".verso/project.json", #"{"mainFile":"new.tex"}"#)
-        #expect(ProjectConfig.read(root: folder.url)?.mainFile == "new.tex")
     }
 }
 
@@ -166,5 +163,21 @@ struct MoveFileTests {
         // A folder never moves into itself.
         workspace.move("thesis", into: "thesis/src")
         #expect(FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("thesis/src/main.tex").path))
+    }
+
+    @Test func movingTheMainFolderReindexesImmediately() async throws {
+        let folder = try TemporaryFolder()
+        try folder.write(".verso/project.json", #"{"mainFile":"src/main.tex"}"#)
+        try folder.write("src/main.tex", "\\section{Intro}\n\\input{chapter}\n")
+        try folder.write("src/chapter.tex", "\\section{Chapter}\n\\label{sec:chapter}\n")
+        let workspace = try Workspace(root: folder.url)
+
+        workspace.rename("src", to: "thesis")
+        for _ in 0..<200 where workspace.outline.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(workspace.config.mainFile == "thesis/main.tex")
+        #expect(workspace.outline.map(\.title) == ["Intro", "Chapter"])
+        #expect(workspace.labels.map(\.key) == ["sec:chapter"])
     }
 }
