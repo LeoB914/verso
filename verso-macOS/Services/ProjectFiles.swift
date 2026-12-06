@@ -1,4 +1,5 @@
 import CoreServices
+import Darwin
 import Foundation
 
 /// A node in the project file tree.
@@ -99,6 +100,16 @@ nonisolated enum ProjectFiles {
         }
         walk(root, "", 0)
         return result.sorted()
+    }
+
+    /// Identity and timestamps of a file. The change time catches rewrites that preserve
+    /// size and modification date (copies with `cp -p`, restored backups).
+    static func fileStamp(for url: URL) -> String? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return "\(info.st_dev):\(info.st_ino):\(info.st_size):"
+            + "\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):"
+            + "\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
     }
 
     /// Resolve a project-relative path, refusing anything that escapes the project —

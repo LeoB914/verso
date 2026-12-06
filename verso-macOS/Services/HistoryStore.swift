@@ -93,8 +93,8 @@ nonisolated enum HistoryStore {
             let url = root.appendingPathComponent(rel)
             let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
             let size = attributes?[.size] as? Int ?? 0
-            guard size <= 10_000_000 else { continue }
-            let stamp = "\(url.path)|\(size)|\((attributes?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? -1)"
+            guard size <= 10_000_000, let fileStamp = ProjectFiles.fileStamp(for: url) else { continue }
+            let stamp = url.path + "|" + fileStamp
             if let digest = imageDigests[stamp],
                FileManager.default.fileExists(atPath: blobs(key).appendingPathComponent(digest + ".gz").path) {
                 storedImages[rel] = digest

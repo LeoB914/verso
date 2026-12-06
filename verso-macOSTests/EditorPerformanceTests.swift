@@ -30,6 +30,10 @@ struct LineStartsTests {
         #expect(EditorDocument.same("abc\nä", "abc\nä"))
         #expect(!EditorDocument.same("abc", "abd"))
         #expect(!EditorDocument.same("abc", "abcd"))
+        // Swift String == is canonically equivalent; the fast path must be too.
+        #expect(EditorDocument.same("\u{212B}", "\u{00C5}"))
+        #expect(EditorDocument.same("\u{0340}", "\u{0300}"))
+        #expect(EditorDocument.same("é", "e\u{301}"))
     }
 }
 
@@ -45,6 +49,22 @@ struct FileParseCacheTests {
         #expect(runs == 1)
         try folder.write("main.tex", "\\section{Longer}\n")
         #expect(read() == "\\section{Longer}\n")
+        #expect(runs == 2)
+    }
+
+    @Test func recomputesSameSizeFilesWithPreservedModificationDate() throws {
+        let folder = try TemporaryFolder()
+        let url = try folder.write("main.tex", "AAAA")
+        let date = Date(timeIntervalSince1970: 1_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        let cache = FileParseCache()
+        var runs = 0
+        func read() -> String? { cache.value(for: url) { runs += 1; return try? String(contentsOf: url, encoding: .utf8) } }
+        #expect(read() == "AAAA")
+
+        try folder.write("main.tex", "BBBB")
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        #expect(read() == "BBBB")
         #expect(runs == 2)
     }
 
@@ -74,5 +94,20 @@ struct SnapshotTests {
         let third = try #require(HistoryStore.create(root: folder.url, reason: "Compiled"))
         #expect(third.id != first.id && third.images == first.images)
         #expect(HistoryStore.contents(root: folder.url, snapshot: third)["main.tex"] == "Hallo Welt\n")
+    }
+
+    @Test func imageSnapshotsNoticeSameSizeChangesWithPreservedDate() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("main.tex", "Hallo\n")
+        let image = folder.url.appendingPathComponent("figure.png")
+        let date = Date(timeIntervalSince1970: 1_000_000)
+        try Data([1, 2, 3]).write(to: image)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: image.path)
+        let first = try #require(HistoryStore.create(root: folder.url, reason: "Compiled"))
+
+        try Data([1, 2, 4]).write(to: image)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: image.path)
+        let second = try #require(HistoryStore.create(root: folder.url, reason: "Compiled"))
+        #expect(first.images != second.images)
     }
 }

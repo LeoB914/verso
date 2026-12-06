@@ -57,12 +57,12 @@ final class EditorDocument: Identifiable {
 
     func restyle() { highlighter.highlightAll(storage) }
 
-    /// Whether the editor text equals `other`: lengths first, then an NSString compare.
-    /// Swift's `==` takes ~12 ms on a 5,000-line document, too slow for every keystroke.
+    /// Whether the editor text equals `other`, including canonical Unicode equivalence.
+    /// `NSString.compare` keeps the fast path without Swift `==`'s normalization cost.
     func textEquals(_ other: String) -> Bool { Self.same(storage.string, other) }
 
     nonisolated static func same(_ a: String, _ b: String) -> Bool {
-        a.utf16.count == b.utf16.count && (a as NSString).isEqual(to: b)
+        a.compare(b) == .orderedSame
     }
 }
 
@@ -1125,10 +1125,7 @@ nonisolated final class FileParseCache: @unchecked Sendable {
 
     /// `compute` runs only when the file changed since the last call.
     func value<T>(for url: URL, compute: () -> T?) -> T? {
-        // Not URL.resourceValues: those stay cached on the URL instance.
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? -1
-        let stamp = "\(date)|\(attributes?[.size] as? Int ?? -1)"
+        guard let stamp = ProjectFiles.fileStamp(for: url) else { return nil }
         lock.lock()
         let cached = entries[url.path]
         lock.unlock()
