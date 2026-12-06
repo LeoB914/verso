@@ -353,6 +353,7 @@ struct TabsBar: View {
     @State private var translation: CGFloat = 0
     /// Offset that eases the dropped tab into its new slot.
     @State private var settle: CGFloat = 0
+    @State private var settling: String?
     @State private var widths: [String: CGFloat] = [:]
 
     var body: some View {
@@ -367,8 +368,10 @@ struct TabsBar: View {
                             select: { workspace.activate(document.relPath) },
                             close: { workspace.closeTab(document.relPath) })
                         .overlay(MiddleClickArea { workspace.closeTab(document.relPath) })
-                        .onGeometryChange(for: CGFloat.self, of: \.size.width) { widths[document.relPath] = $0 }
-                        .offset(x: isDragged ? translation + settle : shift(index, order: order, target: target))
+                        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width in
+                            if widths[document.relPath] != width { widths[document.relPath] = width }
+                        }
+                        .offset(x: isDragged ? translation : (document.relPath == settling ? settle : shift(index, order: order, target: target)))
                         .zIndex(isDragged ? 1 : 0)
                         .animation(isDragged ? nil : .easeOut(duration: 0.16), value: target)
                         .gesture(DragGesture(minimumDistance: 4)
@@ -376,6 +379,7 @@ struct TabsBar: View {
                                 if dragged != document.relPath {
                                     workspace.activate(document.relPath)
                                     dragged = document.relPath
+                                    settling = nil
                                     settle = 0
                                 }
                                 translation = drag.translation.width
@@ -433,10 +437,14 @@ struct TabsBar: View {
         withTransaction(transaction) {
             workspace.moveTab(dragged, to: target)
             self.dragged = nil
+            settling = dragged
             translation = 0
             settle = visible
         }
         withAnimation(.easeOut(duration: 0.16)) { settle = 0 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            if settling == dragged { settling = nil }
+        }
     }
 }
 
