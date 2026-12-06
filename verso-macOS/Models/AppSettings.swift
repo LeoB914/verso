@@ -119,6 +119,9 @@ final class AppSettings {
 
     /// Default location for new projects (`~/Documents/Verso`).
     var effectiveProjectDirectory: URL {
+        if AppPaths.isTesting {
+            return AppPaths.supportDirectory.appendingPathComponent("Projects", isDirectory: true)
+        }
         if !defaultProjectDir.isEmpty { return URL(fileURLWithPath: defaultProjectDir) }
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return documents.appendingPathComponent("Verso")
