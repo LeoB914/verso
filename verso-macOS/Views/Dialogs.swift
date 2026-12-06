@@ -505,6 +505,7 @@ struct SettingsView: View {
                             panel.canChooseDirectories = true
                             panel.canChooseFiles = false
                             panel.canCreateDirectories = true
+                            panel.directoryURL = settings.effectiveProjectDirectory
                             if panel.runModal() == .OK, let url = panel.url { settings.defaultProjectDir = url.path }
                         }
                     }
