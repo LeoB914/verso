@@ -225,6 +225,12 @@ final class ProjectRegistry {
         }
     }
 
+    private func persistIgnored() {
+        if let data = try? JSONEncoder().encode(ignoredPaths.sorted()) {
+            try? data.write(to: ignoredFile, options: .atomic)
+        }
+    }
+
     /// Add project folders that appeared in the default project folder.
     func discoverProjects(in directory: URL) async {
         let folders = await Task.detached(priority: .utility) {
@@ -290,13 +296,16 @@ final class ProjectRegistry {
             entries.append(RegistryEntry(path: canonical, name: (canonical as NSString).lastPathComponent,
                                          lastOpened: now, tags: [], uiState: nil))
         }
+        if ignoredPaths.remove(canonical) != nil { persistIgnored() }
         persist()
     }
 
     func remove(_ path: String) {
         let canonical = Self.canonical(path)
         entries.removeAll { $0.path == canonical }
+        ignoredPaths.insert(canonical)
         persist()
+        persistIgnored()
     }
 
     func setTags(_ path: String, tags: [String]) {
@@ -328,6 +337,10 @@ final class ProjectRegistry {
             register(new)
         }
         entries = dedupe(entries)
+        if ignoredPaths.remove(old) != nil {
+            ignoredPaths.insert(new)
+            persistIgnored()
+        }
         persist()
         HistoryStore.moveHistory(from: old, to: new)
     }
@@ -363,8 +376,11 @@ final class ProjectRegistry {
     }
 
     func trash(_ path: String) throws {
+        let canonical = Self.canonical(path)
         try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
         remove(path)
+        // The folder is gone; if it is restored from the Trash, auto-discovery may show it again.
+        if ignoredPaths.remove(canonical) != nil { persistIgnored() }
     }
 }
 
