@@ -17,6 +17,8 @@ nonisolated enum AppPaths {
     static var registryFile: URL { supportDirectory.appendingPathComponent("projects.json") }
     /// Settings file of Verso 1.0 (Electron), read once to take over its project list.
     static var legacyConfigFile: URL { supportDirectory.appendingPathComponent("config.json") }
+    /// Written after the one-time 1.0 project-list import, so removed projects stay removed.
+    static var legacyMigrationMarker: URL { supportDirectory.appendingPathComponent(".legacy-projects-imported") }
     static var userTemplatesDirectory: URL { supportDirectory.appendingPathComponent("templates", isDirectory: true) }
     static var historyDirectory: URL { supportDirectory.appendingPathComponent("history", isDirectory: true) }
 }
@@ -29,6 +31,8 @@ struct ProjectConfig: Codable, Equatable {
     var spellLanguage: String = "en"
     var autoCompile: Bool = false
     var spellEnabled: Bool = true
+    /// Set once the settings of Verso 1.0 were merged, so a later default value is not overwritten again.
+    var migratedFromOpenLeaf: Bool = false
 
     init() {}
 
@@ -42,6 +46,7 @@ struct ProjectConfig: Codable, Equatable {
         spellLanguage = ["en", "de"].contains(language) ? language : "en"
         autoCompile = (try? c.decode(Bool.self, forKey: .autoCompile)) ?? false
         spellEnabled = (try? c.decode(Bool.self, forKey: .spellEnabled)) ?? true
+        migratedFromOpenLeaf = (try? c.decode(Bool.self, forKey: .migratedFromOpenLeaf)) ?? false
     }
 
     /// Folder for project settings and build output inside every project.
@@ -56,9 +61,33 @@ struct ProjectConfig: Codable, Equatable {
     }
 
     static func read(root: URL) -> ProjectConfig? {
+        let current = decode(configURL(root: root))
+        if current?.migratedFromOpenLeaf == true { return current }
         // Verso 1.0 (Electron) kept the same settings in .openleaf/project.json.
-        let legacy = root.appendingPathComponent(".openleaf").appendingPathComponent("project.json")
-        guard var data = (try? Data(contentsOf: configURL(root: root))) ?? (try? Data(contentsOf: legacy)) else { return nil }
+        let legacyURL = root.appendingPathComponent(".openleaf").appendingPathComponent("project.json")
+        guard let legacy = decode(legacyURL) else { return current }
+
+        // A .verso/project.json written by 1.1.0 has no migration marker. Keep values the
+        // user changed there, take the rest from the 1.0 config, and remember the merge.
+        var merged = legacy
+        merged.migratedFromOpenLeaf = true
+        if let current {
+            let defaults = ProjectConfig()
+            let detectedMain = detectMainFile(root: root)
+            if !current.mainFile.isEmpty, current.mainFile != detectedMain {
+                merged.mainFile = current.mainFile
+            }
+            if current.compiler != defaults.compiler { merged.compiler = current.compiler }
+            if current.shellEscape != defaults.shellEscape { merged.shellEscape = current.shellEscape }
+            if current.spellLanguage != defaults.spellLanguage { merged.spellLanguage = current.spellLanguage }
+            if current.autoCompile != defaults.autoCompile { merged.autoCompile = current.autoCompile }
+            if current.spellEnabled != defaults.spellEnabled { merged.spellEnabled = current.spellEnabled }
+        }
+        return merged
+    }
+
+    private static func decode(_ url: URL) -> ProjectConfig? {
+        guard var data = try? Data(contentsOf: url) else { return nil }
         if data.starts(with: [0xEF, 0xBB, 0xBF]) { data.removeFirst(3) }
         return try? JSONDecoder().decode(ProjectConfig.self, from: data)
     }
@@ -101,7 +130,6 @@ struct RegistryEntry: Codable, Identifiable, Equatable {
     var lastOpened: Double
     var tags: [String]
     var uiState: ProjectUIState?
-
     var id: String { path }
     var exists: Bool { FileManager.default.fileExists(atPath: path) }
     var lastOpenedDate: Date { Date(timeIntervalSince1970: lastOpened / 1000) }
@@ -123,17 +151,37 @@ final class ProjectRegistry {
     static let shared = ProjectRegistry()
 
     private(set) var entries: [RegistryEntry] = []
+    private let registryFile: URL
+    private let legacyConfigFile: URL
+    private let migrationMarker: URL
 
-    private init() { load() }
+    private init() {
+        registryFile = AppPaths.registryFile
+        legacyConfigFile = AppPaths.legacyConfigFile
+        migrationMarker = AppPaths.legacyMigrationMarker
+        load()
+    }
+
+    /// Isolated registry for tests.
+    init(registryFile: URL, legacyConfigFile: URL, migrationMarker: URL) {
+        self.registryFile = registryFile
+        self.legacyConfigFile = legacyConfigFile
+        self.migrationMarker = migrationMarker
+        load()
+    }
 
     func load() {
-        guard let data = try? Data(contentsOf: AppPaths.registryFile) else {
-            // First start after updating from 1.0: take over its project list once.
-            entries = dedupe(Self.legacyEntries(configFile: AppPaths.legacyConfigFile))
-            if !entries.isEmpty { persist() }
-            return
+        let data = try? Data(contentsOf: registryFile)
+        entries = data.flatMap { try? JSONDecoder().decode([RegistryEntry].self, from: $0) }.map(dedupe) ?? []
+        guard !FileManager.default.fileExists(atPath: migrationMarker.path) else { return }
+
+        // First start after updating from 1.0: merge its project list once. The marker keeps
+        // projects removed later from coming back on the next start.
+        let legacy = Self.legacyEntries(configFile: legacyConfigFile)
+        if !legacy.isEmpty {
+            entries = dedupe(entries + legacy)
+            if persist() { try? Data().write(to: migrationMarker) }
         }
-        entries = (try? JSONDecoder().decode([RegistryEntry].self, from: data)).map(dedupe) ?? []
     }
 
     /// Projects from the `projects` key of Verso 1.0's `config.json` (its pane layout is dropped).
@@ -150,9 +198,14 @@ final class ProjectRegistry {
         }
     }
 
-    private func persist() {
-        if let data = try? JSONEncoder().encode(entries) {
-            try? data.write(to: AppPaths.registryFile, options: .atomic)
+    @discardableResult
+    private func persist() -> Bool {
+        guard let data = try? JSONEncoder().encode(entries) else { return false }
+        do {
+            try data.write(to: registryFile, options: .atomic)
+            return true
+        } catch {
+            return false
         }
     }
 
