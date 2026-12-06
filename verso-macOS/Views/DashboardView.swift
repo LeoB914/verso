@@ -261,23 +261,37 @@ private struct ProjectCard: View {
 
 private struct ProjectRow: View {
     let entry: RegistryEntry
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "folder.fill").foregroundStyle(Color.accentColor)
-            Text(entry.name).fontWeight(.medium).frame(width: 200, alignment: .leading).lineLimit(1)
-            Text(abbreviate(entry.path)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+        HStack(spacing: 12) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(Color.accentColor)
+            Text(entry.name)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 220, alignment: .leading)
+                .lineLimit(1)
+            Text(abbreviate(entry.path))
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
             Spacer()
             ForEach(entry.tags, id: \.self) { tag in
-                Text(tag).font(.system(size: 10)).padding(.horizontal, 6).padding(.vertical, 1)
+                Text(tag).font(.system(size: 11)).padding(.horizontal, 7).padding(.vertical, 2)
                     .background(TagColor.color(tag).opacity(0.25), in: Capsule())
             }
             Text(entry.exists ? activityText(entry) : "missing")
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
         }
+        .padding(.vertical, 10)
+        .background(hovering ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .opacity(entry.exists ? 1 : 0.55)
         .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
         .onTapGesture { open(entry) }
         .contextMenu { ProjectMenu(entry: entry) }
     }

@@ -286,6 +286,7 @@ private struct FileRow: View {
     let node: FileNode
     let isMain: Bool
     var isDropTarget = false
+    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -303,7 +304,12 @@ private struct FileRow: View {
                     .background(Color.accentColor, in: Capsule())
             }
         }
-        .background(isDropTarget ? Color.accentColor.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 4))
+        .background(isDropTarget ? Color.accentColor.opacity(0.2)
+                    : hovering ? Color.accentColor.opacity(0.12) : .clear,
+                    in: RoundedRectangle(cornerRadius: 4))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }
 
