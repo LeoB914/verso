@@ -314,9 +314,9 @@ struct OutlinePanel: View {
     @State private var filter = ""
 
     /// Filtered results are a flat list; folding only applies to the full outline.
-    private var rows: [(node: SectionNode, hasChildren: Bool)] {
+    private var rows: [(node: SectionNode, hasChildren: Bool, foldKey: String)] {
         filter.isEmpty ? SectionNode.visible(workspace.outline, folded: workspace.foldedSections)
-            : workspace.outline.filter { $0.title.localizedCaseInsensitiveContains(filter) }.map { ($0, false) }
+            : workspace.outline.filter { $0.title.localizedCaseInsensitiveContains(filter) }.map { ($0, false, "") }
     }
 
     var body: some View {
@@ -335,22 +335,26 @@ struct OutlinePanel: View {
                 Spacer()
             } else {
                 let minLevel = workspace.outline.map(\.level).min() ?? 0
-                List(rows, id: \.node.id) { section, hasChildren in
+                List(rows, id: \.node.id) { row in
+                    let section = row.node
                     HStack(spacing: 2) {
-                        Button {
-                            if workspace.foldedSections.remove(section.foldKey) == nil { workspace.foldedSections.insert(section.foldKey) }
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .rotationEffect(.degrees(workspace.foldedSections.contains(section.foldKey) ? 0 : 90))
-                                .frame(width: 14, height: 16)
-                                .contentShape(Rectangle())
+                        if row.hasChildren {
+                            Button {
+                                if workspace.foldedSections.remove(row.foldKey) == nil { workspace.foldedSections.insert(row.foldKey) }
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .rotationEffect(.degrees(workspace.foldedSections.contains(row.foldKey) ? 0 : 90))
+                                    .frame(width: 14, height: 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(workspace.foldedSections.contains(row.foldKey) ? "Expand" : "Collapse")
+                            .accessibilityLabel(workspace.foldedSections.contains(row.foldKey) ? "Expand section" : "Collapse section")
+                        } else {
+                            Color.clear.frame(width: 14, height: 16)
                         }
-                        .buttonStyle(.plain)
-                        .opacity(hasChildren ? 1 : 0)
-                        .disabled(!hasChildren)
-                        .help(workspace.foldedSections.contains(section.foldKey) ? "Expand" : "Collapse")
                         Button { workspace.jump(to: section.file, line: section.line) } label: {
                             HStack(spacing: 6) {
                                 Text(section.title.isEmpty ? "(untitled)" : section.title)

@@ -342,12 +342,23 @@ nonisolated struct SectionNode: Identifiable, Hashable {
     var line: Int
     var file: String = ""
     var id: String { "\(file):\(position)" }
-    /// Survives edits above the heading, unlike `id`, so a folded section stays folded.
-    var foldKey: String { "\(file)|\(level)|\(title)" }
+
+    /// Stable fold keys. The occurrence index keeps identical headings apart; both survive
+    /// edits above the heading, unlike `id`.
+    static func foldKeys(for sections: [SectionNode]) -> [String] {
+        var seen: [String: Int] = [:]
+        return sections.map { section in
+            let base = "\(section.file)|\(section.level)|\(section.title)"
+            let occurrence = seen[base, default: 0]
+            seen[base] = occurrence + 1
+            return "\(base)#\(occurrence)"
+        }
+    }
 
     /// The outline without the subsections of folded sections; `hasChildren` marks foldable rows.
-    static func visible(_ sections: [SectionNode], folded: Set<String>) -> [(node: SectionNode, hasChildren: Bool)] {
-        var result: [(node: SectionNode, hasChildren: Bool)] = []
+    static func visible(_ sections: [SectionNode], folded: Set<String>) -> [(node: SectionNode, hasChildren: Bool, foldKey: String)] {
+        let keys = foldKeys(for: sections)
+        var result: [(node: SectionNode, hasChildren: Bool, foldKey: String)] = []
         var hiddenBelow: Int?
         for (index, section) in sections.enumerated() {
             if let level = hiddenBelow {
@@ -355,8 +366,8 @@ nonisolated struct SectionNode: Identifiable, Hashable {
                 hiddenBelow = nil
             }
             let hasChildren = index + 1 < sections.count && sections[index + 1].level > section.level
-            result.append((section, hasChildren))
-            if hasChildren && folded.contains(section.foldKey) { hiddenBelow = section.level }
+            result.append((section, hasChildren, keys[index]))
+            if hasChildren && folded.contains(keys[index]) { hiddenBelow = section.level }
         }
         return result
     }
