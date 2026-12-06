@@ -130,9 +130,17 @@ struct RegistryEntry: Codable, Identifiable, Equatable {
     var lastOpened: Double
     var tags: [String]
     var uiState: ProjectUIState?
+    /// Set when the folder was discovered in the default project folder but never opened.
+    var addedAt: Double? = nil
+
     var id: String { path }
     var exists: Bool { FileManager.default.fileExists(atPath: path) }
     var lastOpenedDate: Date { Date(timeIntervalSince1970: lastOpened / 1000) }
+    var activityDate: Date? {
+        if lastOpened > 0 { return lastOpenedDate }
+        return addedAt.map { Date(timeIntervalSince1970: $0 / 1000) }
+    }
+    var sortDate: Double { lastOpened > 0 ? lastOpened : (addedAt ?? 0) }
 }
 
 /// Layout and open tabs, persisted per project.
@@ -151,9 +159,13 @@ final class ProjectRegistry {
     static let shared = ProjectRegistry()
 
     private(set) var entries: [RegistryEntry] = []
+    /// Paths the user removed from the list; auto-discovery must not add them again.
+    private var ignoredPaths: Set<String> = []
+
     private let registryFile: URL
     private let legacyConfigFile: URL
     private let migrationMarker: URL
+    private var ignoredFile: URL { URL(fileURLWithPath: registryFile.path + ".ignored") }
 
     private init() {
         registryFile = AppPaths.registryFile
@@ -173,6 +185,10 @@ final class ProjectRegistry {
     func load() {
         let data = try? Data(contentsOf: registryFile)
         entries = data.flatMap { try? JSONDecoder().decode([RegistryEntry].self, from: $0) }.map(dedupe) ?? []
+        ignoredPaths = ((try? Data(contentsOf: ignoredFile))
+            .flatMap { try? JSONDecoder().decode([String].self, from: $0) })
+            .map(Set.init) ?? []
+        entries.removeAll { ignoredPaths.contains($0.path) }
         guard !FileManager.default.fileExists(atPath: migrationMarker.path) else { return }
 
         // First start after updating from 1.0: merge its project list once. The marker keeps
@@ -207,6 +223,36 @@ final class ProjectRegistry {
         } catch {
             return false
         }
+    }
+
+    /// Add project folders that appeared in the default project folder.
+    func discoverProjects(in directory: URL) async {
+        let folders = await Task.detached(priority: .utility) {
+            Self.discoverableProjectFolders(in: directory)
+        }.value
+        var known = Set(entries.map(\.path))
+        let now = Date().timeIntervalSince1970 * 1000
+        var added = false
+        for url in folders {
+            let path = Self.canonical(url.path)
+            guard !ignoredPaths.contains(path), known.insert(path).inserted else { continue }
+            entries.append(RegistryEntry(path: path, name: (path as NSString).lastPathComponent,
+                                         lastOpened: 0, tags: [], uiState: nil, addedAt: now))
+            added = true
+        }
+        if added { persist() }
+    }
+
+    /// Every visible subfolder of the project folder is a project: `Open Folder…` accepts
+    /// any folder too, so an empty or not-yet-TeX folder belongs on the dashboard as well.
+    nonisolated static func discoverableProjectFolders(in directory: URL) -> [URL] {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
+                                                    options: [.skipsHiddenFiles]) else { return [] }
+        return urls.filter { url in
+            var isDirectory: ObjCBool = false
+            return fm.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
     static func canonical(_ path: String) -> String { canonicalPath(path) }
