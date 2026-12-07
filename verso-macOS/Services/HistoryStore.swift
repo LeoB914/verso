@@ -330,9 +330,9 @@ nonisolated enum HistoryStore {
         if only == nil {
             let keep = Set(contents.keys).union(imageContents.keys)
             let unpreserved = Set(backup.warnings.map(\.path))
-            // Snapshots written by older versions did not record images or project
+            // Snapshots written by older versions did not record formats or project
             // config. Do not treat those untracked files as deletions.
-            let legacy = snapshot.formats == nil && snapshot.images == nil
+            let legacy = snapshot.formats == nil
             for rel in trackedFiles(root: root) where !keep.contains(rel) {
                 if legacy && (isImage(rel) || rel.hasPrefix(".verso/")
                               || rel == ".latexmkrc" || rel == ".gitignore") { continue }
