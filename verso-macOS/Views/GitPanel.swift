@@ -19,10 +19,16 @@ struct GitPanel: View {
                 if isRepo {
                     Button { run("Pulling…") { try await GitService.run(root, ["pull", "--ff-only"], timeout: 120) } } label: {
                         Image(systemName: "arrow.down.circle")
-                    }.help("Pull")
-                    Button { push() } label: { Image(systemName: "arrow.up.circle") }.help("Push")
+                    }
+                    .help("Pull")
+                    .accessibilityLabel("Pull")
+                    Button { push() } label: { Image(systemName: "arrow.up.circle") }
+                        .help("Push")
+                        .accessibilityLabel("Push")
                 }
-                Button { Task { await refresh() } } label: { Image(systemName: "arrow.clockwise") }.help("Refresh")
+                Button { Task { await refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                    .help("Refresh")
+                    .accessibilityLabel("Refresh")
             }
             Divider()
             if GitService.gitPath == nil {

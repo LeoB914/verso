@@ -20,9 +20,11 @@ struct ReferencesPanel: View {
             PanelHeader(title: "References") {
                 Button { showReport = true } label: { Image(systemName: "checklist") }
                     .help("Bibliography report: missing, unused and duplicate entries")
+                    .accessibilityLabel("Bibliography report")
                     .popover(isPresented: $showReport, arrowEdge: .bottom) { BibReport(workspace: workspace) }
                 Button { showAdd = true } label: { Image(systemName: "plus") }
                     .help("Add entry by DOI, arXiv id or ISBN")
+                    .accessibilityLabel("Add bibliography entry")
                     .popover(isPresented: $showAdd, arrowEdge: .bottom) { AddBibEntry(workspace: workspace, isPresented: $showAdd) }
             }
             TextField("Filter by key, author, title, year", text: $filter)

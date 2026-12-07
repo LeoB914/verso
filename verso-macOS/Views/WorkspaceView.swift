@@ -374,8 +374,8 @@ struct TabsBar: View {
                     TabItem(document: document, active: document.relPath == workspace.activePath,
                             isMain: document.relPath == workspace.config.mainFile,
                             select: { workspace.activate(document.relPath) },
-                            close: { workspace.closeTab(document.relPath) })
-                        .overlay(MiddleClickArea { workspace.closeTab(document.relPath) })
+                            close: { Task { await workspace.closeTab(document.relPath) } })
+                        .overlay(MiddleClickArea { Task { await workspace.closeTab(document.relPath) } })
                         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width in
                             if widths[document.relPath] != width { widths[document.relPath] = width }
                         }
@@ -394,8 +394,8 @@ struct TabsBar: View {
                             }
                             .onEnded { _ in drop(order) })
                         .contextMenu {
-                            Button("Close") { workspace.closeTab(document.relPath) }
-                            Button("Close Other Tabs") { workspace.closeOtherTabs(document.relPath) }
+                            Button("Close") { Task { await workspace.closeTab(document.relPath) } }
+                            Button("Close Other Tabs") { Task { await workspace.closeOtherTabs(document.relPath) } }
                             Divider()
                             Button("Reveal in Finder") { workspace.reveal(document.relPath) }
                             if document.relPath.hasSuffix(".tex") && document.relPath != workspace.config.mainFile {

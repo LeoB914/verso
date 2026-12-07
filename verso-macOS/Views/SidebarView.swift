@@ -371,7 +371,9 @@ struct OutlinePanel: View {
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader(title: "Outline") {
-                Button { workspace.reindex() } label: { Image(systemName: "arrow.clockwise") }.help("Refresh")
+                Button { workspace.reindex() } label: { Image(systemName: "arrow.clockwise") }
+                    .help("Refresh")
+                    .accessibilityLabel("Refresh")
             }
             TextField("Filter sections", text: $filter)
                 .textFieldStyle(.roundedBorder)
@@ -466,7 +468,9 @@ struct SearchPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             PanelHeader(title: "Search") {
-                Button { showReplace.toggle() } label: { Image(systemName: "arrow.left.arrow.right") }.help("Toggle replace")
+                Button { showReplace.toggle() } label: { Image(systemName: "arrow.left.arrow.right") }
+                    .help("Toggle replace")
+                    .accessibilityLabel("Toggle replace")
             }
             VStack(spacing: 6) {
                 TextField("Search in project", text: $query)
