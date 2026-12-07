@@ -62,6 +62,22 @@ struct PathSafetyTests {
         #expect(try folder.read("real.tex") == "new")
     }
 
+    @Test func zipExportReplacesTheDestinationAfterSuccess() async throws {
+        let project = try TemporaryFolder(), parent = try TemporaryFolder()
+        try project.write("main.tex", "new content")
+        let destination = parent.url.appendingPathComponent("project.zip")
+        try Data("old".utf8).write(to: destination)
+
+        try await ProjectFiles.exportZip(root: project.url, to: destination)
+        #expect(try Data(contentsOf: destination) != Data("old".utf8))
+
+        let unpacked = parent.url.appendingPathComponent("unpacked")
+        try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
+        try await shell("/usr/bin/ditto", ["-x", "-k", destination.path, unpacked.path], in: parent.url)
+        let rootName = project.url.lastPathComponent
+        #expect(try String(contentsOf: unpacked.appendingPathComponent(rootName).appendingPathComponent("main.tex"), encoding: .utf8) == "new content")
+    }
+
     @Test func zipExportFailureKeepsTheExistingDestination() async throws {
         let project = try TemporaryFolder(), parent = try TemporaryFolder()
         try project.write("main.tex", "content")
