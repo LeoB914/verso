@@ -60,10 +60,9 @@ jobs:
 
       - name: Create the DMG
         run: |
-          mkdir -p build/dmg
-          cp -R build/DerivedData/Build/Products/Release/Verso.app build/dmg/
-          ln -s /Applications build/dmg/Applications
-          hdiutil create -volname "Verso" -srcfolder build/dmg -ov -format UDZO "build/Verso-$VERSION.dmg"
+          scripts/create-dmg.sh \
+            build/DerivedData/Build/Products/Release/Verso.app \
+            "build/Verso-$VERSION.dmg"
 
       - uses: actions/upload-artifact@v4
         with:
