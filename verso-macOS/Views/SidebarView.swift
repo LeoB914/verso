@@ -109,6 +109,7 @@ struct FileTreePanel: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 30)
             .contextMenu {
                 Button("New File…") { newFile(in: "") }
                 Button("New Folder…") { newFolder(in: "") }
@@ -272,11 +273,20 @@ private struct FileTreeRows<Row: View>: View {
             if let children = node.children {
                 DisclosureGroup(isExpanded: Binding(
                     get: { expanded.contains(node.relPath) },
-                    set: { if $0 { expanded.insert(node.relPath) } else { expanded.remove(node.relPath) } })) {
+                    set: { isExpanded in
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if isExpanded { expanded.insert(node.relPath) }
+                            else { expanded.remove(node.relPath) }
+                        }
+                    })) {
                     FileTreeRows(nodes: children, expanded: $expanded, row: row)
                 } label: { row(node) }
+                .listRowInsets(EdgeInsets(top: 1, leading: 4, bottom: 1, trailing: 4))
+                .listRowSeparator(.hidden)
             } else {
                 row(node)
+                    .listRowInsets(EdgeInsets(top: 1, leading: 4, bottom: 1, trailing: 4))
+                    .listRowSeparator(.hidden)
             }
         }
     }
@@ -289,27 +299,42 @@ private struct FileRow: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             Image(systemName: node.isDirectory ? "folder" : FileIcon.symbol(for: node.name))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(node.isDirectory ? Color.accentColor : FileIcon.color(for: node.name))
-                .frame(width: 16)
-            Text(node.name).lineLimit(1)
+                .frame(width: 20, height: 20)
+                .scaleEffect(hovering ? 1.06 : 1)
+            Text(node.name)
+                .font(.system(size: 13))
+                .lineLimit(1)
             Spacer()
             if isMain {
                 Text("Main")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
+                    .padding(.vertical, 2)
                     .background(Color.accentColor, in: Capsule())
             }
         }
-        .background(isDropTarget ? Color.accentColor.opacity(0.2)
-                    : hovering ? Color.accentColor.opacity(0.12) : .clear,
-                    in: RoundedRectangle(cornerRadius: 4))
-        .contentShape(Rectangle())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isDropTarget ? Color.accentColor.opacity(0.24)
+                      : hovering ? Color.accentColor.opacity(0.14) : .clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(hovering || isDropTarget ? 0.22 : 0),
+                                      lineWidth: 1)
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(.easeInOut(duration: 0.18), value: hovering)
+        .animation(.easeInOut(duration: 0.2), value: isDropTarget)
     }
 }
 
