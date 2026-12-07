@@ -444,6 +444,7 @@ struct SearchPanel: View {
     @State private var searched = false
     @State private var searching = false
     @State private var truncated = false
+    @State private var skipped = 0
     @State private var searchGeneration = 0
     @State private var searchTask: Task<Void, Never>?
     @FocusState private var focused: Bool
@@ -494,7 +495,7 @@ struct SearchPanel: View {
                         ProgressView().controlSize(.small)
                         Text("Searching…").font(.system(size: 11)).foregroundStyle(.secondary)
                     } else if searched {
-                        Text(truncated ? "First \(results.count) results" : "\(results.count) results")
+                        Text("\(truncated ? "First " : "")\(results.count) results\(skipped > 0 ? " · \(skipped) skipped" : "")")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
@@ -570,6 +571,7 @@ struct SearchPanel: View {
             searched = false
             searching = false
             truncated = false
+            skipped = 0
             return
         }
         let files = workspace.tree.files { ProjectFiles.searchableExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
@@ -590,6 +592,7 @@ struct SearchPanel: View {
             guard !Task.isCancelled, generation == searchGeneration else { return }
             results = outcome.results
             truncated = outcome.truncated
+            skipped = outcome.skipped.count
             searching = false
         }
     }

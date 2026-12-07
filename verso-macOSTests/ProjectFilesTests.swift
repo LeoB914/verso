@@ -51,6 +51,21 @@ struct PathSafetyTests {
         #expect(ProjectFiles.resolve(root: folder.url, "alias/main.tex") != nil)
     }
 
+    @Test func fileTreeDoesNotFollowSymlinksOutsideTheProject() throws {
+        let project = try TemporaryFolder(), outside = try TemporaryFolder()
+        try project.write("main.tex", "safe")
+        try outside.write("secret.tex", "secret")
+        try FileManager.default.createSymbolicLink(at: project.url.appendingPathComponent("link.tex"),
+                                                   withDestinationURL: outside.url.appendingPathComponent("secret.tex"))
+        try FileManager.default.createSymbolicLink(at: project.url.appendingPathComponent("linked"),
+                                                   withDestinationURL: outside.url)
+
+        let names = ProjectFiles.tree(root: project.url).children?.map(\.name) ?? []
+        #expect(names.contains("main.tex"))
+        #expect(!names.contains("link.tex"))
+        #expect(!names.contains("linked"))
+    }
+
     @Test func savingThroughAnInternalSymlinkKeepsTheLinkAndUpdatesTheTarget() throws {
         let folder = try TemporaryFolder()
         try folder.write("real.tex", "old")
