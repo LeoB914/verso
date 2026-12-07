@@ -307,6 +307,14 @@ final class Workspace {
         tree = ProjectFiles.tree(root: root)
     }
 
+    func refreshTreeAsync() async {
+        let root = self.root
+        let tree = await Task.detached(priority: .utility) {
+            ProjectFiles.tree(root: root)
+        }.value
+        self.tree = tree
+    }
+
     @discardableResult
     func openFile(_ relPath: String, activate: Bool = true) -> EditorDocument? {
         if let existing = documents.first(where: { $0.relPath == relPath }) {
@@ -349,7 +357,7 @@ final class Workspace {
         if from != index { persistUIState() }
     }
 
-    func closeTab(_ relPath: String) {
+    func closeTab(_ relPath: String) async {
         guard let index = documents.firstIndex(where: { $0.relPath == relPath }) else { return }
         let document = documents[index]
         if document.isDirty {
@@ -376,7 +384,7 @@ final class Workspace {
                                          message: document.hasConflict ? "The file was changed on disk by another program. Closing discards your unsaved edits (they stay in Version History)." : "Closing discards your unsaved edits.",
                                          confirm: "Close Without Saving", destructive: true) else { return }
                 }
-                let snapshot = takeSnapshotNow(reason: "Before closing unsaved tab")
+                let snapshot = await takeSnapshotNowAsync(reason: "Before closing unsaved tab")
                 guard snapshot.succeeded else {
                     app.showError("Could not preserve the unsaved changes: \(snapshot.error ?? "unknown error"). The tab was not closed.")
                     return
@@ -394,8 +402,8 @@ final class Workspace {
         persistUIState()
     }
 
-    func closeOtherTabs(_ relPath: String) {
-        for document in documents where document.relPath != relPath { closeTab(document.relPath) }
+    func closeOtherTabs(_ relPath: String) async {
+        for document in documents where document.relPath != relPath { await closeTab(document.relPath) }
     }
 
     /// Save a tab. Refuses (and flags a conflict) when another program changed,
@@ -598,7 +606,7 @@ final class Workspace {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
             for document in affected {
                 document.isDirty = false
-                closeTab(document.relPath)
+                await closeTab(document.relPath)
             }
             refreshTree()
         } catch {
@@ -715,7 +723,9 @@ final class Workspace {
             let events = self.pendingEvents
             self.pendingEvents = []
             let structural = events.contains(where: \.changesStructure)
-            if structural { self.refreshTree() }
+            if structural {
+                Task { await self.refreshTreeAsync(); self.scheduleReindex() }
+            }
             let rootPath = self.root.resolvingSymlinksInPath().path
             let touched = Set(events.map(\.path))
             let rescanAll = events.contains(where: \.mustRescan)
@@ -747,7 +757,7 @@ final class Workspace {
                     if document.isDirty { document.hasConflict = true }
                 }
             }
-            self.scheduleReindex()
+            if !structural { self.scheduleReindex() }
         }
         watcherWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
@@ -1263,6 +1273,7 @@ nonisolated struct ProjectIndex {
         var figureFiles = Set<String>()
         var ambiguousFigures = Set<String>()
         for file in texFiles {
+            if Task.isCancelled { return index }
             guard let parsed = cached(file, { parse($0, file: file) }) else { continue }
             let structure = parsed.structure
             structures[file] = structure
@@ -1290,6 +1301,7 @@ nonisolated struct ProjectIndex {
                 .first { seen.insert($0).inserted && structures[$0] != nil }
         }
         func visit(_ file: String) {
+            if Task.isCancelled { return }
             guard !visited.contains(file), let structure = structures[file] else { return }
             visited.insert(file)
             let inputs = structure.references.filter { $0.kind == .input }
@@ -1324,6 +1336,7 @@ nonisolated struct ProjectIndex {
         if index.outline.isEmpty, let file = fallbackFile, structures[file] != nil { visit(file) }
 
         for file in all where file.lowercased().hasSuffix(".bib") {
+            if Task.isCancelled { return index }
             if let entries = cached(file, { BibParser.parse($0, file: file) }) { index.bibEntries += entries }
         }
         return index
