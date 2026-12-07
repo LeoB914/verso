@@ -166,6 +166,7 @@ struct CommandPalette: View {
                 }
             },
             PaletteItem(id: "wordcount", title: "Word Count Details…", detail: "", symbol: "textformat.123") { workspace.showWordCount = true },
+            PaletteItem(id: "pdf", title: "Export PDF…", detail: "", symbol: "square.and.arrow.down") { workspace.exportPDF() },
             PaletteItem(id: "zip", title: "Export Project as ZIP…", detail: "", symbol: "doc.zipper") { model.exportZip(workspace.root) },
             PaletteItem(id: "template", title: "Save Project as Template…", detail: "", symbol: "square.on.square") { model.saveAsTemplate(workspace.root) },
             PaletteItem(id: "reveal", title: "Reveal Project in Finder", detail: "", symbol: "folder") {
