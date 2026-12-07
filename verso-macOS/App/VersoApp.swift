@@ -18,8 +18,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
             if url.pathExtension.lowercased() == "zip" {
                 AppModel.shared.importZip(url)
+            } else if isDir.boolValue {
+                AppModel.shared.open(url)
             } else {
-                AppModel.shared.open(isDir.boolValue ? url : url.deletingLastPathComponent())
+                let (root, relPath) = AppModel.projectRoot(forFile: url)
+                AppModel.shared.open(root)
+                AppModel.shared.workspace?.openFile(relPath)
             }
         }
     }
@@ -59,6 +63,15 @@ struct VersoCommands: Commands {
     }
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") {
+                NSWorkspace.shared.open(URL(string: "https://github.com/LeoB914/verso/releases/latest")!)
+            }
+        }
+        CommandGroup(after: .help) {
+            Button("Copy Diagnostics") { Diagnostics.copyToPasteboard() }
+            Button("Report an Issue…") { Diagnostics.openIssueTracker() }
+        }
         CommandGroup(replacing: .newItem) {
             Button("New Project…") { model.closeProjectIfNeededThenNew() }
             Button("New File…") { promptNewFile() }
@@ -92,6 +105,8 @@ struct VersoCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(!hasProject)
             Divider()
+            Button("Export PDF…") { workspace?.exportPDF() }
+                .disabled(workspace?.pdfURL == nil)
             Button("Export Project as ZIP…") { if let root = workspace?.root { model.exportZip(root) } }
                 .disabled(!hasProject)
             Button("Save Project as Template…") { if let root = workspace?.root { model.saveAsTemplate(root) } }

@@ -15,8 +15,8 @@ struct RootView: View {
         }
         .background(WindowConfigurator())
         .task {
-            await model.detectTex()
             if !settings.firstRunDone && model.workspace == nil { model.showWelcome = true }
+            await model.detectTex()
         }
         .sheet(isPresented: $model.showWelcome) { WelcomeSheet() }
         .sheet(isPresented: $model.showNewProject) { NewProjectSheet() }
@@ -26,7 +26,12 @@ struct RootView: View {
             Text(model.alertMessage ?? "")
         }
         .alert("LaTeX toolchain not found", isPresented: $model.texMissingAlert) {
-            Button("Re-check") { Task { await model.detectTex(force: true) } }
+            Button("Re-check") {
+                Task {
+                    await model.detectTex(force: true)
+                    if model.tex.available { await model.workspace?.compile() }
+                }
+            }
             Button("Get MacTeX") { NSWorkspace.shared.open(URL(string: "https://www.tug.org/mactex/")!) }
             Button("OK", role: .cancel) {}
         } message: {

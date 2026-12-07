@@ -102,6 +102,7 @@ struct DashboardView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshProjects()
             startWatchingProjectFolder()
+            if !model.tex.available { Task { await model.detectTex(force: true) } }
         }
     }
 
@@ -372,6 +373,7 @@ struct NewProjectSheet: View {
     @State private var templates: [TemplateInfo] = []
     @State private var selection: TemplateInfo?
     @State private var name = "Untitled Project"
+    @State private var autoName = "Untitled Project"
     @State private var location = AppSettings.shared.effectiveProjectDirectory
 
     var body: some View {
@@ -382,9 +384,9 @@ struct NewProjectSheet: View {
                     ForEach(templates) { template in
                         Button {
                             selection = template
-                            if name == "Untitled Project" || templates.contains(where: { "\($0.name) Project" == name }) {
-                                name = template.id == "blank" ? "Untitled Project" : "\(template.name) Project"
-                            }
+                            let newName = template.defaultProjectName
+                            if name == autoName { name = newName }
+                            autoName = newName
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
@@ -393,8 +395,12 @@ struct NewProjectSheet: View {
                                     if !template.builtIn {
                                         Button {
                                             if Prompt.confirm("Delete the template “\(template.name)”?", message: "Projects created from it are not affected.", confirm: "Delete", destructive: true) {
-                                                Templates.deleteUserTemplate(template)
-                                                templates = Templates.list()
+                                                do {
+                                                    try Templates.deleteUserTemplate(template)
+                                                    templates = Templates.list()
+                                                } catch {
+                                                    AppModel.shared.showError("Could not move the template to the Trash: \(error.localizedDescription)")
+                                                }
                                             }
                                         } label: { Image(systemName: "trash") }
                                         .buttonStyle(.borderless)
@@ -502,10 +508,24 @@ struct WelcomeSheet: View {
                     }
                 }
             }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("2. Default project folder").fontWeight(.medium)
-                Text("New projects are created in \((AppSettings.shared.effectiveProjectDirectory.path as NSString).abbreviatingWithTildeInPath) (configurable in Settings).")
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text((AppSettings.shared.effectiveProjectDirectory.path as NSString).abbreviatingWithTildeInPath)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("Choose…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = true
+                        panel.canChooseFiles = false
+                        panel.canCreateDirectories = true
+                        panel.directoryURL = AppSettings.shared.effectiveProjectDirectory
+                        if panel.runModal() == .OK, let url = panel.url {
+                            AppSettings.shared.defaultProjectDir = url.path
+                        }
+                    }
+                }
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("3. Try the sample project").fontWeight(.medium)

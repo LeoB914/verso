@@ -60,7 +60,7 @@ struct WorkspaceView: View {
         }
         if workspace.compileState != .idle {
             ToolbarItem(placement: .primaryAction) {
-                CompileStatusView(state: workspace.compileState)
+                CompileStatusView(state: workspace.compileState, stale: workspace.pdfIsStale)
                     .fixedSize()
                     .padding(.horizontal, 8)
             }
@@ -106,6 +106,7 @@ struct WorkspaceView: View {
 
 private struct CompileStatusView: View {
     let state: CompileState
+    var stale = false
 
     var body: some View {
         switch state {
@@ -118,10 +119,17 @@ private struct CompileStatusView: View {
             }
             .font(.system(size: 12))
         case .success(let duration):
-            Label(String(format: "Compiled in %.1f s", duration), systemImage: "checkmark.circle")
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+            if stale {
+                Label("PDF out of date", systemImage: "exclamationmark.triangle")
+                    .labelStyle(.titleAndIcon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+            } else {
+                Label(String(format: "Compiled in %.1f s", duration), systemImage: "checkmark.circle")
+                    .labelStyle(.titleAndIcon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
         case .failed(let message):
             Label(message, systemImage: "xmark.octagon")
                 .labelStyle(.titleAndIcon)
@@ -250,7 +258,7 @@ private struct ConflictBanner: View {
             Spacer()
             Button("Keep My Version") { workspace.keepMyVersion(document) }
                 .help("Overwrite the file on disk with the text in the editor")
-            Button("Load From Disk") { workspace.loadDiskVersion(document) }
+            Button("Load From Disk") { Task { await workspace.loadDiskVersion(document) } }
                 .help("Replace the editor text with the file on disk (your edits stay in Version History)")
         }
         .controlSize(.small)
@@ -474,6 +482,7 @@ private struct TabItem: View {
                     .buttonStyle(.borderless)
                     .opacity(hovering || active ? 1 : 0)
                     .help("Close Tab (⌘W)")
+                    .accessibilityLabel("Close \(document.name)")
                 }
             }
             .frame(width: 14)
@@ -564,6 +573,7 @@ struct FormatToolbar: View {
             Image(systemName: symbol).frame(width: 22, height: 22)
         }
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -705,7 +715,7 @@ private struct BiberMissingBanner: View {
             }
             Spacer()
             if canSwitch {
-                Button("Switch to BibTeX") { workspace.switchBiblatexToBibtex() }
+                Button("Switch to BibTeX") { Task { await workspace.switchBiblatexToBibtex() } }
                     .controlSize(.small)
                     .help("Adds backend=bibtex to \\usepackage{biblatex} and recompiles. A snapshot is taken first.")
             }
@@ -788,6 +798,12 @@ struct StatusBar: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+            if let warning = workspace.historyWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .help(warning)
             }
             Spacer()
             if let path = workspace.activePath {
