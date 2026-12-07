@@ -15,6 +15,9 @@ enum Diagnostics {
         ]
         let model = AppModel.shared
         lines.append("TeX detected: \(model.texDetected ? "yes" : "no")")
+        if !AppSettings.shared.customLatexmkPath.isEmpty {
+            lines.append("Custom latexmk: \(AppSettings.shared.customLatexmkPath)")
+        }
         for name in TexEnvironment.toolNames {
             if let tool = model.tex.tools[name] {
                 lines.append("  \(name): \(tool.path) — \(tool.version ?? "unknown version")")

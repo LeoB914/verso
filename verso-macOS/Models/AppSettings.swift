@@ -73,6 +73,8 @@ final class AppSettings {
     var autoCompileDelayMs: Int { didSet { save(autoCompileDelayMs, "autoCompileDelayMs") } }
     var compileTimeoutSeconds: Int { didSet { save(compileTimeoutSeconds, "compileTimeoutSeconds") } }
     var shellEscapeDefault: Bool { didSet { save(shellEscapeDefault, "shellEscapeDefault") } }
+    /// Optional path to a latexmk outside the standard locations.
+    var customLatexmkPath: String { didSet { save(customLatexmkPath, "customLatexmkPath") } }
 
     // References
     var citeCommand: CiteCommand { didSet { save(citeCommand.rawValue, "citeCommand") } }
@@ -101,6 +103,7 @@ final class AppSettings {
         autoCompileDelayMs = value("autoCompileDelayMs", 1500)
         compileTimeoutSeconds = value("compileTimeoutSeconds", 120)
         shellEscapeDefault = value("shellEscapeDefault", false)
+        customLatexmkPath = value("customLatexmkPath", "")
         citeCommand = CiteCommand(rawValue: value("citeCommand", "cite")) ?? .cite
     }
 
@@ -129,6 +132,7 @@ final class AppSettings {
         autoCompileDelayMs = 1500
         compileTimeoutSeconds = 120
         shellEscapeDefault = false
+        customLatexmkPath = ""
         citeCommand = .cite
     }
 

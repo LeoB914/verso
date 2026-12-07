@@ -647,6 +647,25 @@ struct SettingsView: View {
                         Text(model.texDetected ? "No TeX tools found. Install MacTeX from tug.org/mactex." : "Detecting…")
                             .foregroundStyle(.secondary)
                     }
+                    LabeledContent("Custom latexmk") {
+                        HStack {
+                            TextField("Optional path", text: $settings.customLatexmkPath)
+                                .textFieldStyle(.roundedBorder)
+                            Button("Choose…") {
+                                let panel = NSOpenPanel()
+                                panel.canChooseFiles = true
+                                panel.canChooseDirectories = false
+                                panel.allowsMultipleSelection = false
+                                if panel.runModal() == .OK, let url = panel.url {
+                                    settings.customLatexmkPath = url.path
+                                }
+                            }
+                            Button("Re-check") { Task { await model.detectTex(force: true) } }
+                        }
+                    }
+                    Text("Use this for a TeX installation outside the standard locations.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     ForEach(TexEnvironment.toolNames, id: \.self) { name in
                         LabeledContent(name) {
                             if let tool = model.tex.tools[name] {

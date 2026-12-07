@@ -19,7 +19,7 @@ final class AppModel {
 
     func detectTex(force: Bool = false) async {
         if texDetected && !force { return }
-        tex = await TexEnvironment.detect()
+        tex = await TexEnvironment.detect(customLatexmkPath: AppSettings.shared.customLatexmkPath)
         texDetected = true
     }
 

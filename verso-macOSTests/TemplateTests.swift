@@ -48,6 +48,12 @@ struct TemplateTests {
         #expect(contentTypes.contains("org.tug.bib"))
     }
 
+    @Test func customLatexmkPathOverridesDetection() async {
+        let env = await TexEnvironment.detect(customLatexmkPath: "/bin/echo")
+        #expect(env.tools["latexmk"]?.path == "/bin/echo")
+        #expect(env.tools["latexmk"]?.version?.isEmpty == false)
+    }
+
     @Test func compilerDetectionUsesTexProgramAndPackages() throws {
         let folder = try TemporaryFolder()
         try folder.write("main.tex", "% !TEX program = lualatex\n\\documentclass{article}\n")
