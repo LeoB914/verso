@@ -32,6 +32,14 @@ struct TemplateTests {
         #expect(text.contains("Shift+Cmd+H"))
     }
 
+    @MainActor
+    @Test func diagnosticsContainVersionAndSystemInfo() {
+        let report = Diagnostics.report()
+        #expect(report.contains("Verso:"))
+        #expect(report.contains("macOS:"))
+        #expect(report.contains("Architecture:"))
+    }
+
     @Test func appDeclaresLatexAndBibtexDocumentTypes() {
         let info = Bundle.main.infoDictionary
         let documentTypes = info?["CFBundleDocumentTypes"] as? [[String: Any]]
