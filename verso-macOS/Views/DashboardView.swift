@@ -81,6 +81,7 @@ struct DashboardView: View {
                     .help("Import a ZIP (e.g. from Overleaf)")
                 Button { model.showNewProject = true } label: { Label("New Project", systemImage: "plus") }
                     .help("Create a project from a template")
+                    .accessibilityIdentifier("newProject")
             }
         }
         .searchable(text: $query, placement: .toolbar, prompt: "Search projects…")
@@ -180,8 +181,11 @@ struct DashboardView: View {
                     .frame(maxWidth: 380)
                 if query.isEmpty {
                     HStack {
-                        Button("New Project") { model.showNewProject = true }.buttonStyle(.borderedProminent)
+                        Button("New Project") { model.showNewProject = true }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("newProject")
                         Button("Open Sample Project") { model.openSampleProject() }
+                            .accessibilityIdentifier("openSampleProject")
                     }
                     .padding(.top, 6)
                 }
@@ -420,12 +424,14 @@ struct NewProjectSheet: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("template-\(template.id)")
                     }
                 }
             }
             .frame(minHeight: 220)
             Form {
                 TextField("Name", text: $name)
+                    .accessibilityIdentifier("projectName")
                 LabeledContent("Location") {
                     HStack {
                         Text((location.path as NSString).abbreviatingWithTildeInPath)
@@ -447,6 +453,7 @@ struct NewProjectSheet: View {
                     AppModel.shared.createProject(from: selection, name: name.trimmingCharacters(in: .whitespaces), in: location)
                 }
                 .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("createProject")
                 .disabled(selection == nil || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
@@ -534,6 +541,7 @@ struct WelcomeSheet: View {
                     model.openSampleProject()
                 }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("openSampleProject")
             }
             Divider()
             HStack {

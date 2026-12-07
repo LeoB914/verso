@@ -33,10 +33,48 @@ jobs:
             -scheme verso-macOS \
             -destination 'platform=macOS' \
             -derivedDataPath build/DerivedData \
+            -only-testing:verso-macOSTests \
             CODE_SIGNING_ALLOWED=NO
 
+  tex-integration:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Install BasicTeX
+        run: brew install --cask basictex
+      - name: Install the packages used by the templates
+        run: |
+          sudo /Library/TeX/texbin/tlmgr update --self
+          sudo /Library/TeX/texbin/tlmgr install \
+            latexmk biblatex biber lm booktabs texcount \
+            collection-xetex collection-luatex
+      - name: Run real-TeX integration tests
+        env:
+          TEST_RUNNER_VERSO_TEX_INTEGRATION: "1"
+        run: |
+          xcodebuild test \
+            -project verso-macOS.xcodeproj \
+            -scheme verso-macOS \
+            -destination 'platform=macOS' \
+            -derivedDataPath build/DerivedData \
+            -only-testing:verso-macOSTests/TeXIntegrationTests \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Run UI smoke tests
+        run: |
+          xcodebuild test \
+            -project verso-macOS.xcodeproj \
+            -scheme verso-macOS \
+            -destination 'platform=macOS' \
+            -derivedDataPath build/DerivedData \
+            -only-testing:verso-macOSUITests \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+
   dmg:
-    needs: test
+    needs: [test, tex-integration]
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     steps:

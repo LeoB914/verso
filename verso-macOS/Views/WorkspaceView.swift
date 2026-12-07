@@ -63,6 +63,7 @@ struct WorkspaceView: View {
                 CompileStatusView(state: workspace.compileState, stale: workspace.pdfIsStale)
                     .fixedSize()
                     .padding(.horizontal, 8)
+                    .accessibilityIdentifier("compileStatus")
             }
         }
         ToolbarItem(placement: .primaryAction) {
@@ -93,6 +94,7 @@ struct WorkspaceView: View {
                 .labelStyle(.titleAndIcon)
                 .fixedSize()
                 .help("Compile the document (⌘↩)")
+                .accessibilityIdentifier("compileButton")
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {

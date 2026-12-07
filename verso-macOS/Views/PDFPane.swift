@@ -215,6 +215,7 @@ struct PDFPane: View {
             Divider()
             ZStack {
                 PDFKitView(workspace: workspace, version: workspace.pdfVersion)
+                    .accessibilityIdentifier("pdfView")
                 if workspace.pdfURL == nil {
                     VStack(spacing: 10) {
                         Image(systemName: "doc.richtext")

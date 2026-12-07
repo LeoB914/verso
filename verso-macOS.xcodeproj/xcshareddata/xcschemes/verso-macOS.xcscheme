@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Scheme
    LastUpgradeVersion = "2700"
-   version = "1.7">
+   version = "1.3">
    <BuildAction
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES">
@@ -35,6 +35,16 @@
                BlueprintIdentifier = "000000000000000200000000"
                BuildableName = "VersoTests.xctest"
                BlueprintName = "verso-macOSTests"
+               ReferencedContainer = "container:verso-macOS.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "000000000000000300000000"
+               BuildableName = "verso-macOSUITests.xctest"
+               BlueprintName = "verso-macOSUITests"
                ReferencedContainer = "container:verso-macOS.xcodeproj">
             </BuildableReference>
          </TestableReference>
