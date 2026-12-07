@@ -252,7 +252,9 @@ private struct ConflictBanner: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text("\(document.name) was changed by another program. Your unsaved edits are not saved until you choose a version.")
+            Text(document.isMissing
+                 ? "\(document.name) was deleted or became unreadable. Choose whether to keep your version or reload it."
+                 : "\(document.name) was changed by another program. Your unsaved edits are not saved until you choose a version.")
                 .font(.system(size: 12))
                 .lineLimit(2)
             Spacer()
@@ -466,9 +468,9 @@ private struct TabItem: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: FileIcon.symbol(for: document.name))
+            Image(systemName: document.isMissing ? "exclamationmark.triangle.fill" : FileIcon.symbol(for: document.name))
                 .font(.system(size: 11))
-                .foregroundStyle(FileIcon.color(for: document.name))
+                .foregroundStyle(document.isMissing ? .orange : FileIcon.color(for: document.name))
             Text(document.name)
                 .font(.system(size: 12, weight: active ? .medium : .regular))
                 .lineLimit(1)
@@ -498,7 +500,7 @@ private struct TabItem: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
         .onHover { hovering = $0 }
-        .help(document.relPath + (isMain ? " (main file)" : ""))
+        .help(document.relPath + (isMain ? " (main file)" : "") + (document.isMissing ? " (missing)" : ""))
     }
 }
 
@@ -804,6 +806,12 @@ struct StatusBar: View {
                     .foregroundStyle(.orange)
                     .lineLimit(1)
                     .help(warning)
+            }
+            if let document = workspace.documents.first(where: { $0.hasConflict || $0.isMissing }) {
+                Label(document.isMissing ? "\(document.name) is missing" : "\(document.name) has a conflict",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
             }
             Spacer()
             if let path = workspace.activePath {
