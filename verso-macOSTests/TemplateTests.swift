@@ -32,6 +32,14 @@ struct TemplateTests {
         #expect(text.contains("Shift+Cmd+H"))
     }
 
+    @Test func appDeclaresLatexAndBibtexDocumentTypes() {
+        let info = Bundle.main.infoDictionary
+        let documentTypes = info?["CFBundleDocumentTypes"] as? [[String: Any]]
+        let contentTypes = documentTypes?.compactMap { $0["LSItemContentTypes"] as? [String] }.flatMap { $0 } ?? []
+        #expect(contentTypes.contains("org.tug.tex"))
+        #expect(contentTypes.contains("org.tug.bib"))
+    }
+
     @Test func compilerDetectionUsesTexProgramAndPackages() throws {
         let folder = try TemporaryFolder()
         try folder.write("main.tex", "% !TEX program = lualatex\n\\documentclass{article}\n")
