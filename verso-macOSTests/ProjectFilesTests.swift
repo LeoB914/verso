@@ -3,6 +3,18 @@ import Testing
 @testable import Verso
 
 struct PathSafetyTests {
+    @MainActor
+    @Test func findsTheProjectRootForAFileOpenedFromFinder() throws {
+        let root = try TemporaryFolder()
+        try root.write(".verso/project.json", "{}")
+        try root.write("chapters/one.tex", "x")
+        let file = root.url.appendingPathComponent("chapters/one.tex")
+
+        let result = AppModel.projectRoot(forFile: file)
+        #expect(result.root.path == root.url.path)
+        #expect(result.relPath == "chapters/one.tex")
+    }
+
     @Test func acceptsPathsInsideTheProject() throws {
         let folder = try TemporaryFolder()
         try folder.write("chapters/intro.tex", "x")
@@ -37,6 +49,35 @@ struct PathSafetyTests {
         try FileManager.default.createSymbolicLink(at: folder.url.appendingPathComponent("alias"),
                                                    withDestinationURL: folder.url.appendingPathComponent("real"))
         #expect(ProjectFiles.resolve(root: folder.url, "alias/main.tex") != nil)
+    }
+
+    @Test func savingThroughAnInternalSymlinkKeepsTheLinkAndUpdatesTheTarget() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("real.tex", "old")
+        let alias = folder.url.appendingPathComponent("alias.tex")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: folder.url.appendingPathComponent("real.tex"))
+
+        try ProjectFiles.writeText("new", to: alias)
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: alias.path)) != nil)
+        #expect(try folder.read("real.tex") == "new")
+    }
+
+    @Test func zipExportFailureKeepsTheExistingDestination() async throws {
+        let project = try TemporaryFolder(), parent = try TemporaryFolder()
+        try project.write("main.tex", "content")
+        let locked = parent.url.appendingPathComponent("locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        let destination = locked.appendingPathComponent("project.zip")
+        let original = Data("previous export".utf8)
+        try original.write(to: destination)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+
+        do {
+            try await ProjectFiles.exportZip(root: project.url, to: destination)
+            Issue.record("Expected the export to fail in a read-only folder")
+        } catch {}
+        #expect(try Data(contentsOf: destination) == original)
     }
 
     @Test func zipImportDropsSymlinksThatEscape() async throws {

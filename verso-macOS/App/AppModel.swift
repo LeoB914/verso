@@ -33,6 +33,23 @@ final class AppModel {
 
     // MARK: Projects
 
+    /// Find the project folder for a file opened from Finder. Falls back to the
+    /// containing folder when no `.verso/project.json` exists above it.
+    static func projectRoot(forFile url: URL) -> (root: URL, relPath: String) {
+        let file = url.standardizedFileURL
+        var directory = file.deletingLastPathComponent()
+        let fm = FileManager.default
+        while directory.path != "/" {
+            if fm.fileExists(atPath: directory.appendingPathComponent(".verso/project.json").path) {
+                let base = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+                let rel = file.path.hasPrefix(base) ? String(file.path.dropFirst(base.count)) : file.lastPathComponent
+                return (directory, rel)
+            }
+            directory.deleteLastPathComponent()
+        }
+        return (file.deletingLastPathComponent(), file.lastPathComponent)
+    }
+
     func open(_ url: URL) {
         let root = URL(fileURLWithPath: ProjectRegistry.canonical(url.path), isDirectory: true)
         if workspace?.root.path == root.path { return }
@@ -85,6 +102,11 @@ final class AppModel {
             name = "Welcome to Verso \(counter)"
         }
         createProject(from: template, name: name, in: parent)
+        guard let opened = workspace else { return }
+        Task {
+            await detectTex()
+            if tex.available, self.workspace === opened { await opened.compile() }
+        }
     }
 
     func importZip() {
@@ -161,7 +183,15 @@ final class AppModel {
                 return false
             default:
                 // Still recoverable from Version History.
-                workspace.takeSnapshotNow(reason: "Before discarding unsaved changes")
+                let snapshot = workspace.takeSnapshotNow(reason: "Before discarding unsaved changes")
+                guard snapshot.succeeded else {
+                    showError("Could not preserve the unsaved changes: \(snapshot.error ?? "unknown error").")
+                    return false
+                }
+                guard snapshot.preserves(Set(dirty.map(\.relPath))) else {
+                    showError("The safety snapshot could not include all unsaved files.")
+                    return false
+                }
                 dirty.forEach { $0.isDirty = false }
             }
         } else {
@@ -173,7 +203,15 @@ final class AppModel {
         guard Prompt.confirm("\(names) could not be saved.",
                              message: "The file was changed on disk by another program. If you continue, your unsaved edits are kept only in Version History.",
                              confirm: "Continue", destructive: true) else { return false }
-        workspace.takeSnapshotNow(reason: "Before closing with unsaved changes")
+        let snapshot = workspace.takeSnapshotNow(reason: "Before closing with unsaved changes")
+        guard snapshot.succeeded else {
+            showError("Could not preserve the unsaved changes: \(snapshot.error ?? "unknown error").")
+            return false
+        }
+        guard snapshot.preserves(Set(unsaved.map(\.relPath))) else {
+            showError("The safety snapshot could not include all unsaved files.")
+            return false
+        }
         unsaved.forEach { $0.isDirty = false }
         return true
     }

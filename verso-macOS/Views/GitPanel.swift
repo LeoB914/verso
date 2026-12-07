@@ -94,9 +94,11 @@ struct GitPanel: View {
             let staged = status?.files.filter(\.isStaged) ?? []
             let unstaged = status?.files.filter(\.isUnstaged) ?? []
             Section("Staged (\(staged.count))") {
+                if staged.isEmpty { Text("No staged changes").foregroundStyle(.secondary) }
                 ForEach(staged) { file in fileRow(file, staged: true) }
             }
             Section {
+                if unstaged.isEmpty { Text("No changes").foregroundStyle(.secondary) }
                 ForEach(unstaged) { file in fileRow(file, staged: false) }
             } header: {
                 HStack {
@@ -109,6 +111,7 @@ struct GitPanel: View {
                 }
             }
             Section("History") {
+                if commits.isEmpty { Text("No commits yet").foregroundStyle(.secondary) }
                 ForEach(commits) { commit in
                     Button { shownCommit = commit } label: {
                         VStack(alignment: .leading, spacing: 1) {
@@ -150,9 +153,17 @@ struct GitPanel: View {
                 Button("Discard Changes…", role: .destructive) {
                     guard Prompt.confirm("Discard changes to \(file.path)?", message: "This cannot be undone with Git, but Verso's version history keeps a snapshot.",
                                          confirm: "Discard", destructive: true) else { return }
-                    // Synchronous: the snapshot must hold the changes before git restores the file.
-                    workspace.takeSnapshotNow(reason: "Before discarding changes")
                     run(nil) {
+                        // The snapshot must hold the changes before git restores the file.
+                        let snapshot = await workspace.takeSnapshotNowAsync(reason: "Before discarding changes")
+                        guard snapshot.succeeded else {
+                            AppModel.shared.showError("Could not preserve the current state: \(snapshot.error ?? "unknown error"). The changes were not discarded.")
+                            return
+                        }
+                        guard snapshot.preserves([file.path]) else {
+                            AppModel.shared.showError("The safety snapshot could not include \(file.path). The changes were not discarded.")
+                            return
+                        }
                         try await GitService.run(root, ["restore", "--", file.path])
                         workspace.reloadOpenDocuments([file.path])
                     }
