@@ -354,31 +354,42 @@ struct HistorySheet: View {
 private struct SnapshotDiff: View {
     let old: String
     let new: String
+    @State private var ops: [LineDiff.Op] = []
 
     var body: some View {
-        let ops = LineDiff.diff(old, new)
-        if old == new {
-            Text("This file is unchanged since the snapshot.")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(ops.enumerated()), id: \.offset) { _, op in
-                        switch op {
-                        case .same(let line): row(" ", line, .clear, .primary)
-                        case .removed(let line): row("−", line, Color.red.opacity(0.14), .primary)
-                        case .added(let line): row("+", line, Color.green.opacity(0.16), .primary)
+        Group {
+            if old == new {
+                Text("This file is unchanged since the snapshot.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if ops.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView([.vertical, .horizontal]) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(ops.enumerated()), id: \.offset) { _, op in
+                            switch op {
+                            case .same(let line): row(" ", line, .clear, .primary)
+                            case .removed(let line): row("−", line, Color.red.opacity(0.14), .primary)
+                            case .added(let line): row("+", line, Color.green.opacity(0.16), .primary)
+                            }
                         }
                     }
+                    .padding(.vertical, 6)
+                    .textSelection(.enabled)
                 }
-                .padding(.vertical, 6)
-                .textSelection(.enabled)
+                .background(Color(nsColor: .textBackgroundColor))
+                .overlay(alignment: .topTrailing) {
+                    Text("− snapshot   + current").font(.caption).foregroundStyle(.secondary).padding(6)
+                }
             }
-            .background(Color(nsColor: .textBackgroundColor))
-            .overlay(alignment: .topTrailing) {
-                Text("− snapshot   + current").font(.caption).foregroundStyle(.secondary).padding(6)
-            }
+        }
+        .task(id: old.hashValue ^ new.hashValue) {
+            ops = []
+            ops = await Task.detached(priority: .userInitiated) {
+                LineDiff.diff(old, new)
+            }.value
         }
     }
 
@@ -566,6 +577,11 @@ struct SettingsView: View {
                 Button("Show Welcome Screen Again") {
                     settings.firstRunDone = false
                     model.showWelcome = true
+                }
+                Button("Restore Settings to Defaults") {
+                    if Prompt.confirm("Restore all settings to their defaults?", confirm: "Restore") {
+                        settings.restoreDefaults()
+                    }
                 }
                 Section("Support") {
                     Button("Copy Diagnostics") { Diagnostics.copyToPasteboard() }

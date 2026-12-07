@@ -108,6 +108,30 @@ final class AppSettings {
         defaults.set(value, forKey: key)
     }
 
+    func restoreDefaults() {
+        autosaveEnabled = true
+        autosaveDelayMs = 1000
+        confirmBeforeDelete = true
+        defaultProjectDir = ""
+        firstRunDone = false
+        appTheme = .system
+        editorFontName = ""
+        editorFontSize = 14
+        editorLineHeight = 1.4
+        tabWidth = 2
+        softWrap = true
+        lineNumbers = true
+        highlightActiveLine = true
+        autocompleteEnabled = true
+        autocloseBrackets = true
+        spellEnabled = false
+        defaultCompiler = .pdflatex
+        autoCompileDelayMs = 1500
+        compileTimeoutSeconds = 120
+        shellEscapeDefault = false
+        citeCommand = .cite
+    }
+
     /// Effective editor font (falls back to the system monospaced font).
     var editorFont: NSFont {
         let size = CGFloat(min(max(editorFontSize, 8), 32))

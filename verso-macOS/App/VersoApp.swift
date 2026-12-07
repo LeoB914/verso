@@ -87,8 +87,9 @@ struct VersoCommands: Commands {
         }
         CommandGroup(replacing: .saveItem) {
             Button("Close Tab") {
-                if let workspace, let path = workspace.activePath { workspace.closeTab(path) }
-                else { NSApp.keyWindow?.performClose(nil) }
+                if let workspace, let path = workspace.activePath {
+                    Task { await workspace.closeTab(path) }
+                } else { NSApp.keyWindow?.performClose(nil) }
             }
             .keyboardShortcut("w")
             Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
