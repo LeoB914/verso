@@ -63,6 +63,14 @@ struct VersoCommands: Commands {
     }
 
     var body: some Commands {
+        appCommands
+        fileCommands
+        editorCommands
+        navigationCommands
+    }
+
+    @CommandsBuilder
+    private var appCommands: some Commands {
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") {
                 NSWorkspace.shared.open(URL(string: "https://github.com/LeoB914/verso/releases/latest")!)
@@ -72,6 +80,10 @@ struct VersoCommands: Commands {
             Button("Copy Diagnostics") { Diagnostics.copyToPasteboard() }
             Button("Report an Issue…") { Diagnostics.openIssueTracker() }
         }
+    }
+
+    @CommandsBuilder
+    private var fileCommands: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Project…") { model.closeProjectIfNeededThenNew() }
             Button("New File…") { promptNewFile() }
@@ -117,7 +129,10 @@ struct VersoCommands: Commands {
                 .disabled(!hasProject)
         }
         CommandGroup(replacing: .printItem) {}
+    }
 
+    @CommandsBuilder
+    private var editorCommands: some Commands {
         CommandGroup(after: .textEditing) {
             Divider()
             Button("Toggle Comment") { editor { $0.toggleComment() } }
@@ -192,7 +207,10 @@ struct VersoCommands: Commands {
             Button("Word Count Details…") { workspace?.showWordCount = true }
                 .disabled(!hasProject)
         }
+    }
 
+    @CommandsBuilder
+    private var navigationCommands: some Commands {
         CommandGroup(before: .sidebar) {
             Button("Toggle Sidebar") { workspace?.sidebarVisible.toggle() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
