@@ -15,7 +15,11 @@ struct RootView: View {
         }
         .background(WindowConfigurator())
         .task {
-            if !settings.firstRunDone && model.workspace == nil { model.showWelcome = true }
+            // UI tests start with a fresh user; the welcome sheet would cover the
+            // dashboard controls they exercise. Test the sheet in dedicated tests.
+            if !AppPaths.isTesting && !settings.firstRunDone && model.workspace == nil {
+                model.showWelcome = true
+            }
             await model.detectTex()
         }
         .sheet(isPresented: $model.showWelcome) { WelcomeSheet() }
