@@ -81,6 +81,7 @@ struct DashboardView: View {
                     .help("Import a ZIP (e.g. from Overleaf)")
                 Button { model.showNewProject = true } label: { Label("New Project", systemImage: "plus") }
                     .help("Create a project from a template")
+                    .accessibilityIdentifier("newProject")
             }
         }
         .searchable(text: $query, placement: .toolbar, prompt: "Search projects…")
@@ -102,6 +103,7 @@ struct DashboardView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshProjects()
             startWatchingProjectFolder()
+            if !model.tex.available { Task { await model.detectTex(force: true) } }
         }
     }
 
@@ -170,17 +172,20 @@ struct DashboardView: View {
                 Text(query.isEmpty ? (activeTag == nil ? "No projects yet." : "No projects with this tag.")
                                    : "No projects match “\(query)”.")
                     .font(.title3)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
                 Text(query.isEmpty ? "Create a new project from a template, open a folder, import a ZIP (e.g. from Overleaf), or drag a folder or ZIP here."
                                    : "Search matches project names only.")
                     .font(.callout)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 380)
                 if query.isEmpty {
                     HStack {
-                        Button("New Project") { model.showNewProject = true }.buttonStyle(.borderedProminent)
+                        Button("New Project") { model.showNewProject = true }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("newProject")
                         Button("Open Sample Project") { model.openSampleProject() }
+                            .accessibilityIdentifier("openSampleProject")
                     }
                     .padding(.top, 6)
                 }
@@ -372,6 +377,7 @@ struct NewProjectSheet: View {
     @State private var templates: [TemplateInfo] = []
     @State private var selection: TemplateInfo?
     @State private var name = "Untitled Project"
+    @State private var autoName = "Untitled Project"
     @State private var location = AppSettings.shared.effectiveProjectDirectory
 
     var body: some View {
@@ -382,9 +388,9 @@ struct NewProjectSheet: View {
                     ForEach(templates) { template in
                         Button {
                             selection = template
-                            if name == "Untitled Project" || templates.contains(where: { "\($0.name) Project" == name }) {
-                                name = template.id == "blank" ? "Untitled Project" : "\(template.name) Project"
-                            }
+                            let newName = template.defaultProjectName
+                            if name == autoName { name = newName }
+                            autoName = newName
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
@@ -393,8 +399,12 @@ struct NewProjectSheet: View {
                                     if !template.builtIn {
                                         Button {
                                             if Prompt.confirm("Delete the template “\(template.name)”?", message: "Projects created from it are not affected.", confirm: "Delete", destructive: true) {
-                                                Templates.deleteUserTemplate(template)
-                                                templates = Templates.list()
+                                                do {
+                                                    try Templates.deleteUserTemplate(template)
+                                                    templates = Templates.list()
+                                                } catch {
+                                                    AppModel.shared.showError("Could not move the template to the Trash: \(error.localizedDescription)")
+                                                }
                                             }
                                         } label: { Image(systemName: "trash") }
                                         .buttonStyle(.borderless)
@@ -414,12 +424,14 @@ struct NewProjectSheet: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("template-\(template.id)")
                     }
                 }
             }
             .frame(minHeight: 220)
             Form {
                 TextField("Name", text: $name)
+                    .accessibilityIdentifier("projectName")
                 LabeledContent("Location") {
                     HStack {
                         Text((location.path as NSString).abbreviatingWithTildeInPath)
@@ -441,6 +453,7 @@ struct NewProjectSheet: View {
                     AppModel.shared.createProject(from: selection, name: name.trimmingCharacters(in: .whitespaces), in: location)
                 }
                 .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("createProject")
                 .disabled(selection == nil || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
@@ -502,10 +515,24 @@ struct WelcomeSheet: View {
                     }
                 }
             }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("2. Default project folder").fontWeight(.medium)
-                Text("New projects are created in \((AppSettings.shared.effectiveProjectDirectory.path as NSString).abbreviatingWithTildeInPath) (configurable in Settings).")
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text((AppSettings.shared.effectiveProjectDirectory.path as NSString).abbreviatingWithTildeInPath)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("Choose…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = true
+                        panel.canChooseFiles = false
+                        panel.canCreateDirectories = true
+                        panel.directoryURL = AppSettings.shared.effectiveProjectDirectory
+                        if panel.runModal() == .OK, let url = panel.url {
+                            AppSettings.shared.defaultProjectDir = url.path
+                        }
+                    }
+                }
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("3. Try the sample project").fontWeight(.medium)
@@ -514,6 +541,7 @@ struct WelcomeSheet: View {
                     model.openSampleProject()
                 }
                 .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("openSampleProject")
             }
             Divider()
             HStack {

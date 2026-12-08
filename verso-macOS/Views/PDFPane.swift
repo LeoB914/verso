@@ -174,28 +174,40 @@ struct PDFPane: View {
             HStack(spacing: 10) {
                 Button { workspace.pdf.previousPage() } label: { Image(systemName: "chevron.left") }
                     .help("Previous page")
+                    .accessibilityLabel("Previous page")
                 Text(pageCount > 0 ? "\(pageIndex + 1) / \(pageCount)" : "– / –")
                     .monospacedDigit()
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 50)
+                    .accessibilityLabel(pageCount > 0 ? "Page \(pageIndex + 1) of \(pageCount)" : "No PDF pages")
                 Button { workspace.pdf.nextPage() } label: { Image(systemName: "chevron.right") }
                     .help("Next page")
+                    .accessibilityLabel("Next page")
                 Divider().frame(height: 14)
                 Button { workspace.pdf.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
                     .help("Zoom out")
+                    .accessibilityLabel("Zoom out")
                 Button { workspace.pdf.fitWidth() } label: { Image(systemName: "arrow.left.and.right") }
                     .help("Fit width")
+                    .accessibilityLabel("Fit width")
                 Button { workspace.pdf.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
                     .help("Zoom in")
+                    .accessibilityLabel("Zoom in")
                 Spacer()
                 Button { workspace.syncToPDF() } label: { Image(systemName: "arrow.right.doc.on.clipboard") }
                     .help("Jump from the cursor to the PDF (⌥⌘→)")
+                    .accessibilityLabel("Jump from the cursor to the PDF")
                     .disabled(workspace.pdfURL == nil)
                 Button {
                     if let url = workspace.pdfURL { NSWorkspace.shared.open(url) }
                 } label: { Image(systemName: "arrow.up.forward.square") }
                     .help("Open PDF in Preview")
+                    .accessibilityLabel("Open PDF in Preview")
+                    .disabled(workspace.pdfURL == nil)
+                Button { workspace.exportPDF() } label: { Image(systemName: "square.and.arrow.down") }
+                    .help("Export PDF")
+                    .accessibilityLabel("Export PDF")
                     .disabled(workspace.pdfURL == nil)
             }
             .buttonStyle(.borderless)
@@ -204,19 +216,55 @@ struct PDFPane: View {
             Divider()
             ZStack {
                 PDFKitView(workspace: workspace, version: workspace.pdfVersion)
+                    .accessibilityIdentifier("pdfView")
                 if workspace.pdfURL == nil {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 10) {
                         Image(systemName: "doc.richtext")
                             .font(.system(size: 34))
                             .foregroundStyle(.tertiary)
-                        Text("No PDF yet").font(.headline)
-                        Text("Compile your document to see the result here (⌘↩).")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                        if workspace.config.mainFile.isEmpty {
+                            Text("No main file").font(.headline)
+                            Text("Create a main .tex file or choose one from this project.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            HStack {
+                                Button("Create main.tex") {
+                                    workspace.createFile(named: "main.tex", in: "")
+                                    workspace.setMainFile("main.tex")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                let texFiles = workspace.tree.files { $0.hasSuffix(".tex") }
+                                Menu("Choose Main File") {
+                                    ForEach(texFiles, id: \.self) { file in
+                                        Button(file) { workspace.setMainFile(file) }
+                                    }
+                                }
+                                .disabled(texFiles.isEmpty)
+                            }
+                        } else {
+                            Text("No PDF yet").font(.headline)
+                            Text("Compile your document to see the result here (⌘↩).")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(nsColor: .windowBackgroundColor))
                 }
+            }
+            if workspace.pdfIsStale && workspace.pdfURL != nil {
+                VStack {
+                    Label("Showing the previous PDF — the source changed or the last compile failed.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
+                    Spacer()
+                }
+                .padding(8)
+                .allowsHitTesting(false)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewPageChanged)) { note in

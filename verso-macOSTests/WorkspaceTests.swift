@@ -33,13 +33,13 @@ struct WorkspaceTests {
         #expect(try folder.read("main.tex").hasSuffix("% my edit\n"))
     }
 
-    @Test func loadingTheDiskVersionResolvesTheConflict() throws {
+    @Test func loadingTheDiskVersionResolvesTheConflict() async throws {
         let (folder, workspace) = try makeProject()
         let document = try #require(workspace.openFile("main.tex"))
         type("% my edit\n", into: document)
         try folder.write("main.tex", "from disk\n")
         workspace.save(document)
-        workspace.loadDiskVersion(document)
+        await workspace.loadDiskVersion(document)
         #expect(document.text == "from disk\n")
         #expect(!document.hasConflict && !document.isDirty)
     }
@@ -53,6 +53,68 @@ struct WorkspaceTests {
         workspace.save(document)
         #expect(!document.hasConflict)
         #expect(try folder.read("main.tex").hasSuffix("% one\n% two\n"))
+    }
+
+    @Test func savingAfterExternalDeletionDoesNotRecreateTheFile() throws {
+        let (folder, workspace) = try makeProject()
+        let document = try #require(workspace.openFile("main.tex"))
+        type("% my edit\n", into: document)
+        try FileManager.default.removeItem(at: folder.url.appendingPathComponent("main.tex"))
+
+        let outcome = workspace.save(document)
+        #expect(outcome == .missing)
+        #expect(document.hasConflict && document.isMissing)
+        #expect(!FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("main.tex").path))
+
+        workspace.keepMyVersion(document)
+        #expect(FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("main.tex").path))
+        #expect(!document.isMissing && !document.hasConflict)
+    }
+
+    @Test func reloadingFromDiskClearsUndoHistory() throws {
+        let (folder, workspace) = try makeProject()
+        _ = folder // keep the temporary folder alive
+        let document = try #require(workspace.openFile("main.tex"))
+        document.undoManager.registerUndo(withTarget: document) { _ in }
+        #expect(document.undoManager.canUndo)
+
+        document.reload(text: "externally replaced")
+        #expect(!document.undoManager.canUndo)
+    }
+
+    @Test func compileStopsWhenAConflictCannotBeSaved() async throws {
+        let (folder, workspace) = try makeProject()
+        let oldTex = AppModel.shared.tex
+        let oldDetected = AppModel.shared.texDetected
+        AppModel.shared.tex = TexEnvironment()
+        AppModel.shared.tex.tools["latexmk"] = TexTool(name: "latexmk", path: "/usr/bin/false")
+        AppModel.shared.texDetected = true
+        defer {
+            AppModel.shared.tex = oldTex
+            AppModel.shared.texDetected = oldDetected
+        }
+        let document = try #require(workspace.openFile("main.tex"))
+        type("% my edit\n", into: document)
+        try folder.write("main.tex", "changed externally\n")
+        workspace.save(document)
+
+        await workspace.compile()
+        #expect(workspace.compileState == .failed("Unresolved file conflicts"))
+        #expect(try folder.read("main.tex") == "changed externally\n")
+    }
+
+    @Test func biblatexSwitchDoesNotOverwriteAConflictedFile() async throws {
+        let folder = try TemporaryFolder()
+        try folder.write(".verso/project.json", #"{"mainFile":"main.tex"}"#)
+        try folder.write("main.tex", "\\usepackage[backend=biber]{biblatex}\n")
+        let workspace = try Workspace(root: folder.url)
+        let document = try #require(workspace.openFile("main.tex"))
+        type("% my edit\n", into: document)
+        try folder.write("main.tex", "external\n")
+        workspace.save(document)
+
+        await workspace.switchBiblatexToBibtex()
+        #expect(try folder.read("main.tex") == "external\n")
     }
 
     @Test func tabsCanBeReordered() throws {
@@ -129,6 +191,16 @@ struct FigureIncludeTests {
         try folder.write("main.tex", "\\input{figures/plot.tex}\n\\input{figures/plot.tex}\n")
         try folder.write("figures/plot.tex", "\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n")
         let index = ProjectIndex.build(root: folder.url, mainFile: "main.tex", fallbackFile: nil, openTexts: [:])
+        #expect(index.figureIncludes["figures/plot.tex"] == nil)
+    }
+
+    @Test func inputsResolveFromTheMainFileDirectoryFirst() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("thesis/main.tex", "\\input{figures/plot}\n")
+        try folder.write("thesis/figures/plot.tex", "\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n")
+        try folder.write("figures/plot.tex", "This is a different, root-level file.\\n")
+        let index = ProjectIndex.build(root: folder.url, mainFile: "thesis/main.tex", fallbackFile: nil, openTexts: [:])
+        #expect(index.figureIncludes["thesis/figures/plot.tex"]?.file == "thesis/main.tex")
         #expect(index.figureIncludes["figures/plot.tex"] == nil)
     }
 }

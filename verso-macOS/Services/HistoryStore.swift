@@ -1,6 +1,13 @@
 import CryptoKit
 import Foundation
 
+/// A file that could not be included in a snapshot.
+nonisolated struct SnapshotWarning: Codable, Identifiable, Hashable {
+    var path: String
+    var message: String
+    var id: String { path + "|" + message }
+}
+
 /// A snapshot of all text files in a project.
 nonisolated struct Snapshot: Codable, Identifiable, Hashable {
     var id: String
@@ -9,18 +16,39 @@ nonisolated struct Snapshot: Codable, Identifiable, Hashable {
     /// relPath → blob hash
     var files: [String: String]
     var images: [String: String]?
+    /// Original encoding/line endings, so a restored file keeps its bytes.
+    var formats: [String: TextFormat]?
+    var warnings: [SnapshotWarning]?
     var label: String?
     var reason: String
 
     var date: Date { Date(timeIntervalSince1970: timestamp / 1000) }
 }
 
+nonisolated struct SnapshotResult {
+    var snapshot: Snapshot?
+    var warnings: [SnapshotWarning] = []
+    var error: String?
+    var succeeded: Bool { snapshot != nil && error == nil }
+    func preserves(_ paths: Set<String>) -> Bool {
+        !warnings.contains { paths.contains($0.path) }
+    }
+}
+
+nonisolated struct RestoreResult {
+    var restored: [String] = []
+    var failures: [String: String] = [:]
+    var warnings: [SnapshotWarning] = []
+    var error: String?
+    var succeeded: Bool { error == nil && failures.isEmpty }
+}
+
 /// Snapshot history, independent of Git: `history/<projectId>/index.json` plus
 /// gzip blobs addressed by sha256.
 nonisolated enum HistoryStore {
     static let autoReason = "Auto snapshot"
-    private static let textExtensions: Set<String> = ["tex", "ltx", "sty", "cls", "bib", "txt", "md", "csv", "tikz", "json", "cfg"]
-    private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "svg", "webp"]
+    private static let textExtensions = FileKind.textExtensions
+    private static let imageExtensions = FileKind.imageExtensions
     private static let lock = NSLock()
     /// "path|size|modification date" → blob hash of images already stored, so a snapshot
     /// does not read, encode and hash every unchanged image again (guarded by `lock`).
@@ -52,96 +80,276 @@ nonisolated enum HistoryStore {
         SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func storeBlob(_ root: String, _ content: String) -> String {
+    private static func storeBlob(_ root: String, _ content: String) throws -> String {
         let digest = hash(content)
         let url = blobs(root).appendingPathComponent(digest + ".gz")
         if !FileManager.default.fileExists(atPath: url.path) {
-            try? FileManager.default.createDirectory(at: blobs(root), withIntermediateDirectories: true)
-            try? Gzip.compress(Data(content.utf8)).write(to: url, options: .atomic)
+            try FileManager.default.createDirectory(at: blobs(root), withIntermediateDirectories: true)
+            try Gzip.compress(Data(content.utf8)).write(to: url, options: .atomic)
         }
         return digest
     }
 
-    static func readBlob(_ root: String, _ hash: String) -> String? {
-        guard let data = try? Data(contentsOf: blobs(root).appendingPathComponent(hash + ".gz")),
-              let raw = Gzip.decompress(data) else { return nil }
-        return String(decoding: raw, as: UTF8.self)
+    private static func readBlobData(_ root: String, _ hash: String) -> Data? {
+        guard let data = try? Data(contentsOf: blobs(root).appendingPathComponent(hash + ".gz")) else { return nil }
+        return Gzip.decompress(data)
     }
 
-    private static func collect(_ root: URL, extensions: Set<String>) -> [String] {
-        ProjectFiles.collectFiles(root: root) { extensions.contains(($0 as NSString).pathExtension.lowercased()) }
+    static func readBlob(_ root: String, _ hash: String) -> String? {
+        guard let raw = readBlobData(root, hash) else { return nil }
+        return String(bytes: raw, encoding: .utf8)
+    }
+
+    private static func isImage(_ relPath: String) -> Bool {
+        imageExtensions.contains((relPath as NSString).pathExtension.lowercased())
+    }
+
+    /// Files that belong to a project snapshot. Hidden build/VCS folders stay out,
+    /// while the project config and common dotfiles are included explicitly.
+    private static func trackedFiles(root: URL) -> [String] {
+        var files = ProjectFiles.collectFiles(root: root) { name in
+            let ext = (name as NSString).pathExtension.lowercased()
+            return textExtensions.contains(ext) || imageExtensions.contains(ext) || name == "latexmkrc"
+        }
+        for extra in [".verso/project.json", ".latexmkrc", ".gitignore"] {
+            guard !files.contains(extra),
+                  let url = ProjectFiles.resolve(root: root, extra),
+                  FileManager.default.fileExists(atPath: url.path) else { continue }
+            files.append(extra)
+        }
+        return files.sorted()
     }
 
     /// Create a snapshot. `overrides` carries unsaved editor content (relPath → text).
     @discardableResult
-    static func create(root: URL, reason: String, label: String? = nil, overrides: [String: String] = [:]) -> Snapshot? {
+    static func create(root: URL, reason: String, label: String? = nil,
+                       overrides: [String: String] = [:],
+                       formatOverrides: [String: TextFormat] = [:]) -> Snapshot? {
+        createResult(root: root, reason: reason, label: label,
+                     overrides: overrides, formatOverrides: formatOverrides).snapshot
+    }
+
+    /// Create a snapshot and report skipped files or a failed write instead of
+    /// returning a snapshot that only looks complete.
+    static func createResult(root: URL, reason: String, label: String? = nil,
+                             overrides: [String: String] = [:],
+                             formatOverrides: [String: TextFormat] = [:],
+                             allowEmpty: Bool = false) -> SnapshotResult {
         lock.lock()
         defer { lock.unlock() }
         let key = ProjectRegistry.canonicalPath(root.path)
+        var warnings: [SnapshotWarning] = []
         var files: [String: String] = [:]
-        for rel in collect(root, extensions: textExtensions) {
-            guard let content = try? ProjectFiles.readText(root.appendingPathComponent(rel)).text,
-                  content.utf16.count <= 2_000_000 else { continue }
-            files[rel] = content
-        }
-        for (rel, content) in overrides { files[rel] = content }
-        guard !files.isEmpty else { return nil }
-        var stored: [String: String] = [:]
-        for (rel, content) in files { stored[rel] = storeBlob(key, content) }
-        var storedImages: [String: String] = [:]
-        for rel in collect(root, extensions: imageExtensions) {
-            let url = root.appendingPathComponent(rel)
-            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-            let size = attributes?[.size] as? Int ?? 0
-            guard size <= 10_000_000, let fileStamp = ProjectFiles.fileStamp(for: url) else { continue }
-            let stamp = url.path + "|" + fileStamp
-            if let digest = imageDigests[stamp],
-               FileManager.default.fileExists(atPath: blobs(key).appendingPathComponent(digest + ".gz").path) {
-                storedImages[rel] = digest
-                continue
+        var formats: [String: TextFormat] = [:]
+        var imagePaths: [String] = []
+
+        for rel in trackedFiles(root: root) {
+            guard let url = ProjectFiles.resolve(root: root, rel) else { continue }
+            if isImage(rel) { imagePaths.append(rel); continue }
+            do {
+                let file = try ProjectFiles.readText(url)
+                guard file.text.utf16.count <= 2_000_000 else {
+                    warnings.append(SnapshotWarning(path: rel, message: "Skipped: more than 2,000,000 characters"))
+                    continue
+                }
+                files[rel] = file.text
+                formats[rel] = file.format
+            } catch {
+                warnings.append(SnapshotWarning(path: rel, message: "Skipped: \(error.localizedDescription)"))
             }
-            guard let data = try? Data(contentsOf: url), data.count <= 10_000_000 else { continue }
-            let digest = storeBlob(key, data.base64EncodedString())
-            imageDigests[stamp] = digest
-            storedImages[rel] = digest
+        }
+        for (rel, content) in overrides {
+            guard ProjectFiles.resolve(root: root, rel) != nil else {
+                return SnapshotResult(snapshot: nil, warnings: warnings,
+                                      error: "Could not preserve \(rel): the path is outside the project.")
+            }
+            files[rel] = content
+            if let format = formatOverrides[rel] {
+                formats[rel] = format
+            } else if formats[rel] == nil, let url = ProjectFiles.resolve(root: root, rel),
+                      let format = try? ProjectFiles.readText(url).format {
+                formats[rel] = format
+            }
         }
 
+        var stored: [String: String] = [:]
+        for (rel, content) in files {
+            do { stored[rel] = try storeBlob(key, content) }
+            catch { return SnapshotResult(snapshot: nil, warnings: warnings, error: "Could not store \(rel): \(error.localizedDescription)") }
+        }
+        var storedImages: [String: String] = [:]
+        for rel in imagePaths {
+            guard let url = ProjectFiles.resolve(root: root, rel) else { continue }
+            do {
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                let size = attributes[.size] as? Int ?? 0
+                guard size <= 10_000_000 else {
+                    warnings.append(SnapshotWarning(path: rel, message: "Skipped: image is larger than 10 MB"))
+                    continue
+                }
+                guard let fileStamp = ProjectFiles.fileStamp(for: url) else { continue }
+                let stamp = url.path + "|" + fileStamp
+                if let digest = imageDigests[stamp],
+                   FileManager.default.fileExists(atPath: blobs(key).appendingPathComponent(digest + ".gz").path) {
+                    storedImages[rel] = digest
+                    continue
+                }
+                let data = try Data(contentsOf: url)
+                let digest = try storeBlob(key, data.base64EncodedString())
+                imageDigests[stamp] = digest
+                storedImages[rel] = digest
+            } catch {
+                warnings.append(SnapshotWarning(path: rel, message: "Skipped: \(error.localizedDescription)"))
+            }
+        }
+
+        guard !stored.isEmpty || !storedImages.isEmpty else {
+            return allowEmpty
+                ? SnapshotResult(snapshot: nil, warnings: warnings, error: nil)
+                : SnapshotResult(snapshot: nil, warnings: warnings, error: "No project files could be read.")
+        }
         var snapshots = list(key)
         // Periodic, on-open and after-compile snapshots only record actual changes.
         if [autoReason, "Opened project", "Compiled"].contains(reason), label == nil, let latest = snapshots.last,
-           latest.files == stored, (latest.images ?? [:]) == storedImages {
-            return latest
+           latest.files == stored, (latest.images ?? [:]) == storedImages, latest.formats == formats {
+            return SnapshotResult(snapshot: latest, warnings: warnings, error: nil)
         }
         let now = Date().timeIntervalSince1970 * 1000
         let id = String(Int(now), radix: 36) + "-" + String(format: "%06x", Int.random(in: 0..<0xFFFFFF))
-        let snapshot = Snapshot(id: id, timestamp: now, files: stored, images: storedImages, label: label, reason: reason)
+        let snapshot = Snapshot(id: id, timestamp: now, files: stored, images: storedImages,
+                                formats: formats, warnings: warnings.isEmpty ? nil : warnings,
+                                label: label, reason: reason)
         snapshots.append(snapshot)
-        try? writeIndex(key, snapshots)
-        return snapshot
+        do {
+            try writeIndex(key, snapshots)
+        } catch {
+            return SnapshotResult(snapshot: nil, warnings: warnings,
+                                  error: "Could not write the snapshot index: \(error.localizedDescription)")
+        }
+        return SnapshotResult(snapshot: snapshot, warnings: warnings, error: nil)
     }
 
     static func contents(root: URL, snapshot: Snapshot) -> [String: String] {
-        let key = ProjectRegistry.canonicalPath(root.path)
-        var result: [String: String] = [:]
-        for (rel, hash) in snapshot.files {
-            if let content = readBlob(key, hash) { result[rel] = content }
-        }
-        return result
+        contentsResult(root: root, snapshot: snapshot).contents
     }
 
-    /// Restore files from a snapshot (all when `only` is nil). The current state is snapshotted first.
-    static func restore(root: URL, snapshot: Snapshot, only: String? = nil, overrides: [String: String] = [:]) -> [String] {
-        let contents = contents(root: root, snapshot: snapshot)
-        create(root: root, reason: "Before restore", overrides: overrides)
-        var restored: [String] = []
-        for (rel, content) in contents where only == nil || only == rel {
-            guard let url = ProjectFiles.resolve(root: root, rel) else { continue }
-            let existing = try? ProjectFiles.readText(url)
-            if existing?.text == content { continue }
-            _ = try? ProjectFiles.writeText(content, to: url, format: existing?.format ?? TextFormat())
-            restored.append(rel)
+    static func contentsResult(root: URL, snapshot: Snapshot) -> (contents: [String: String], failures: [String: String]) {
+        let key = ProjectRegistry.canonicalPath(root.path)
+        var result: [String: String] = [:]
+        var failures: [String: String] = [:]
+        for (rel, hash) in snapshot.files {
+            if let content = readBlob(key, hash) { result[rel] = content }
+            else { failures[rel] = "Snapshot data is missing or corrupt." }
         }
-        return restored
+        return (result, failures)
+    }
+
+    /// Restore files from a snapshot (all when `only` is nil). The current state is
+    /// snapshotted first. A whole-project restore also moves tracked files that did
+    /// not exist in the snapshot to the Trash.
+    @discardableResult
+    static func restore(root: URL, snapshot: Snapshot, only: String? = nil,
+                        overrides: [String: String] = [:],
+                        formatOverrides: [String: TextFormat] = [:]) -> [String] {
+        restoreResult(root: root, snapshot: snapshot, only: only,
+                      overrides: overrides, formatOverrides: formatOverrides).restored
+    }
+
+    static func restoreResult(root: URL, snapshot: Snapshot, only: String? = nil,
+                              overrides: [String: String] = [:],
+                              formatOverrides: [String: TextFormat] = [:]) -> RestoreResult {
+        let key = ProjectRegistry.canonicalPath(root.path)
+        let (contents, contentFailures) = contentsResult(root: root, snapshot: snapshot)
+        guard contentFailures.isEmpty else {
+            return RestoreResult(restored: [], failures: contentFailures, warnings: [],
+                                 error: "The snapshot is incomplete. No files were changed.")
+        }
+        var imageContents: [String: Data] = [:]
+        for (rel, hash) in snapshot.images ?? [:] where only == nil || only == rel {
+            guard let encoded = readBlob(key, hash), let data = Data(base64Encoded: encoded) else {
+                return RestoreResult(restored: [], failures: [rel: "Snapshot data is missing or corrupt."],
+                                     warnings: [], error: "The snapshot is incomplete. No files were changed.")
+            }
+            imageContents[rel] = data
+        }
+        if let only, contents[only] == nil, imageContents[only] == nil {
+            return RestoreResult(restored: [], failures: [only: "Not present in this snapshot."],
+                                 warnings: [], error: "The selected file is not in this snapshot.")
+        }
+
+        let backup = createResult(root: root, reason: "Before restore", overrides: overrides,
+                                  formatOverrides: formatOverrides, allowEmpty: true)
+        guard backup.error == nil else {
+            return RestoreResult(restored: [], failures: [:], warnings: backup.warnings,
+                                 error: "Could not save the current state first: \(backup.error ?? "unknown error"). No files were changed.")
+        }
+        let affected: Set<String>
+        if let only {
+            affected = [only]
+        } else {
+            affected = Set(trackedFiles(root: root)).union(contents.keys).union(imageContents.keys)
+        }
+        let blockingWarnings = backup.warnings.filter { affected.contains($0.path) }
+        guard blockingWarnings.isEmpty else {
+            let names = blockingWarnings.map(\.path).sorted().joined(separator: ", ")
+            return RestoreResult(restored: [], failures: [:], warnings: backup.warnings,
+                                 error: "The safety snapshot could not include: \(names). No files were changed.")
+        }
+
+        var restored: [String] = []
+        var failures: [String: String] = [:]
+        for (rel, content) in contents where only == nil || only == rel {
+            guard let url = ProjectFiles.resolve(root: root, rel) else {
+                failures[rel] = "Path is outside the project."
+                continue
+            }
+            do {
+                let existing = try? ProjectFiles.readText(url)
+                if existing?.text == content { continue }
+                let format = snapshot.formats?[rel] ?? existing?.format ?? TextFormat()
+                _ = try ProjectFiles.writeText(content, to: url, format: format)
+                restored.append(rel)
+            } catch {
+                failures[rel] = error.localizedDescription
+            }
+        }
+        for (rel, data) in imageContents {
+            guard let url = ProjectFiles.resolve(root: root, rel) else {
+                failures[rel] = "Path is outside the project."
+                continue
+            }
+            do {
+                if let existing = try? Data(contentsOf: url), existing == data { continue }
+                try data.write(to: url, options: .atomic)
+                restored.append(rel)
+            } catch {
+                failures[rel] = error.localizedDescription
+            }
+        }
+
+        if only == nil {
+            let keep = Set(contents.keys).union(imageContents.keys)
+            let unpreserved = Set(backup.warnings.map(\.path))
+            // Snapshots written by older versions did not record formats or project
+            // config. Do not treat those untracked files as deletions.
+            let legacy = snapshot.formats == nil
+            for rel in trackedFiles(root: root) where !keep.contains(rel) {
+                if legacy && (isImage(rel) || rel.hasPrefix(".verso/")
+                              || rel == ".latexmkrc" || rel == ".gitignore") { continue }
+                guard !unpreserved.contains(rel) else {
+                    failures[rel] = "Not removed: the safety snapshot could not include this file."
+                    continue
+                }
+                guard let url = ProjectFiles.resolve(root: root, rel) else { continue }
+                do {
+                    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                    restored.append(rel)
+                } catch {
+                    failures[rel] = error.localizedDescription
+                }
+            }
+        }
+        return RestoreResult(restored: restored, failures: failures, warnings: backup.warnings, error: nil)
     }
 
     /// Retention: keep labelled snapshots, everything from the last 7 days, then one per day for 90 days.
@@ -219,12 +427,21 @@ nonisolated enum Gzip {
         guard bytes.count > 18, bytes[0] == 0x1F, bytes[1] == 0x8B, bytes[2] == 8 else { return nil }
         let flags = bytes[3]
         var index = 10
-        if flags & 0x04 != 0 { index += 2 + Int(bytes[index]) | (Int(bytes[index + 1]) << 8) }
+        if flags & 0x04 != 0 {
+            guard index + 2 <= bytes.count else { return nil }
+            index += 2 + Int(bytes[index]) | (Int(bytes[index + 1]) << 8)
+        }
         if flags & 0x08 != 0 { while index < bytes.count && bytes[index] != 0 { index += 1 }; index += 1 }
         if flags & 0x10 != 0 { while index < bytes.count && bytes[index] != 0 { index += 1 }; index += 1 }
         if flags & 0x02 != 0 { index += 2 }
         guard index < bytes.count - 8 else { return nil }
         let body = Data(bytes[index..<(bytes.count - 8)])
-        return try? (body as NSData).decompressed(using: .zlib) as Data
+        guard let raw = try? (body as NSData).decompressed(using: .zlib) as Data else { return nil }
+        let trailer = Array(bytes[(bytes.count - 8)...])
+        let expectedCRC = UInt32(trailer[0]) | UInt32(trailer[1]) << 8 | UInt32(trailer[2]) << 16 | UInt32(trailer[3]) << 24
+        let expectedSize = UInt32(trailer[4]) | UInt32(trailer[5]) << 8 | UInt32(trailer[6]) << 16 | UInt32(trailer[7]) << 24
+        guard crc32(raw) == expectedCRC,
+              UInt32(truncatingIfNeeded: raw.count) == expectedSize else { return nil }
+        return raw
     }
 }

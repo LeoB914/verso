@@ -15,8 +15,12 @@ struct RootView: View {
         }
         .background(WindowConfigurator())
         .task {
+            // UI tests start with a fresh user; the welcome sheet would cover the
+            // dashboard controls they exercise. Test the sheet in dedicated tests.
+            if !AppPaths.isTesting && !settings.firstRunDone && model.workspace == nil {
+                model.showWelcome = true
+            }
             await model.detectTex()
-            if !settings.firstRunDone && model.workspace == nil { model.showWelcome = true }
         }
         .sheet(isPresented: $model.showWelcome) { WelcomeSheet() }
         .sheet(isPresented: $model.showNewProject) { NewProjectSheet() }
@@ -26,7 +30,12 @@ struct RootView: View {
             Text(model.alertMessage ?? "")
         }
         .alert("LaTeX toolchain not found", isPresented: $model.texMissingAlert) {
-            Button("Re-check") { Task { await model.detectTex(force: true) } }
+            Button("Re-check") {
+                Task {
+                    await model.detectTex(force: true)
+                    if model.tex.available { await model.workspace?.compile() }
+                }
+            }
             Button("Get MacTeX") { NSWorkspace.shared.open(URL(string: "https://www.tug.org/mactex/")!) }
             Button("OK", role: .cancel) {}
         } message: {

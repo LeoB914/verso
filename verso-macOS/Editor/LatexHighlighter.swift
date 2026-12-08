@@ -27,11 +27,11 @@ enum EditorTheme {
     static let comment = dynamic(hex(0x6E7681), hex(0x7F8C98))
     static let command = dynamic(hex(0x0B5CAD), hex(0x82AAFF))
     static let keyword = dynamic(hex(0xA626A4), hex(0xC792EA))
-    static let argument = dynamic(hex(0xB76B01), hex(0xF78C6C))
-    static let math = dynamic(hex(0x50A14F), hex(0xC3E88D))
+    static let argument = dynamic(hex(0x9A5A00), hex(0xF78C6C))
+    static let math = dynamic(hex(0x357536), hex(0xC3E88D))
     static let heading = dynamic(hex(0x0B6E79), hex(0x5FD4E0)) // not red: red reads as an error
-    static let error = dynamic(hex(0xE5484D), hex(0xFF6369))
-    static let warning = dynamic(hex(0xD08700), hex(0xFFB224))
+    static let error = dynamic(hex(0xC93438), hex(0xFF6369))
+    static let warning = dynamic(hex(0x8A5A00), hex(0xFFB224))
 }
 
 /// Regex-based LaTeX highlighting applied to the text storage after each edit

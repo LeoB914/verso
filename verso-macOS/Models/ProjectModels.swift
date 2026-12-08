@@ -102,6 +102,25 @@ struct ProjectConfig: Codable, Equatable {
         try data.write(to: url, options: .atomic)
     }
 
+    /// Engine hinted by `% !TEX program` or by packages that require a Unicode engine.
+    static func detectCompiler(root: URL, mainFile: String) -> Compiler? {
+        guard !mainFile.isEmpty, let url = ProjectFiles.resolve(root: root, mainFile),
+              let text = (try? String(contentsOf: url, encoding: .utf8))
+                ?? (try? String(contentsOf: url, encoding: .isoLatin1)) else { return nil }
+        if let directive = text.range(of: #"% *!TEX (?:program|TS-program)\s*=\s*(xelatex|lualatex|pdflatex)"#,
+                                      options: [.regularExpression, .caseInsensitive]) {
+            let value = text[directive].lowercased()
+            if value.contains("xelatex") { return .xelatex }
+            if value.contains("lualatex") { return .lualatex }
+            return .pdflatex
+        }
+        if text.range(of: #"\\usepackage(?:\[[^\]]*\])?\{(?:luacode|luatextra|luaotfload)\}"#,
+                      options: .regularExpression) != nil { return .lualatex }
+        if text.range(of: #"\\usepackage(?:\[[^\]]*\])?\{(?:fontspec|unicode-math)\}"#,
+                      options: .regularExpression) != nil { return .xelatex }
+        return nil
+    }
+
     /// Pick the main `.tex` file: `main.tex`, then a file with `\documentclass`, then any `.tex`.
     static func detectMainFile(root: URL) -> String {
         let texFiles = ProjectFiles.collectFiles(root: root, maxDepth: 8) { $0.lowercased().hasSuffix(".tex") }
@@ -113,8 +132,9 @@ struct ProjectConfig: Codable, Equatable {
             return main
         }
         for file in texFiles {
-            if let content = try? String(contentsOf: root.appendingPathComponent(file), encoding: .utf8),
-               content.range(of: #"\\documentclass\s*[\[{]"#, options: .regularExpression) != nil {
+            guard let url = ProjectFiles.resolve(root: root, file),
+                  let content = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            if content.range(of: #"\\documentclass\s*[\[{]"#, options: .regularExpression) != nil {
                 return file
             }
         }
@@ -395,6 +415,15 @@ struct TemplateInfo: Codable, Identifiable, Hashable {
     var directory: URL?
 
     enum CodingKeys: String, CodingKey { case id, name, description, mainFile, compiler }
+
+    /// A valid, readable folder name for the New Project dialog.
+    var defaultProjectName: String {
+        if id == "blank" { return "Untitled Project" }
+        if id == "sample-project" { return "Welcome to Verso" }
+        let cleaned = name.replacingOccurrences(of: #"[/\\:]"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Untitled Project" : cleaned
+    }
 }
 
 enum Templates {
@@ -469,9 +498,9 @@ enum Templates {
         try data.write(to: target.appendingPathComponent("template.json"))
     }
 
-    static func deleteUserTemplate(_ template: TemplateInfo) {
+    static func deleteUserTemplate(_ template: TemplateInfo) throws {
         guard !template.builtIn, let dir = template.directory else { return }
-        try? FileManager.default.removeItem(at: dir)
+        try FileManager.default.trashItem(at: dir, resultingItemURL: nil)
     }
 }
 

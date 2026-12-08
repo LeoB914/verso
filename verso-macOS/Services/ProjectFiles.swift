@@ -46,7 +46,7 @@ nonisolated enum FileKind {
 }
 
 /// How a text file is stored on disk.
-nonisolated struct TextFormat: Equatable {
+nonisolated struct TextFormat: Equatable, Codable, Hashable {
     var crlf = false
     var bom = false
     /// ISO Latin-1 instead of UTF-8.
@@ -57,22 +57,28 @@ nonisolated enum ProjectFiles {
     static let ignoredDirectories: Set<String> = [ProjectConfig.directoryName, ".git", "node_modules"]
     static let searchableExtensions: Set<String> = ["tex", "ltx", "sty", "cls", "bib", "txt", "md", "csv", "tikz", "dtx", "ins", "cfg", "json"]
 
-    /// File tree with folders first, ignored/hidden entries skipped.
+    /// File tree with folders first, ignored/hidden entries skipped. Symlinks may point
+    /// inside the project, but never outside it, and directory cycles are not followed.
     nonisolated static func tree(root: URL, showHidden: Bool = false) -> FileNode {
         var budget = 5000
-        func walk(_ url: URL, _ rel: String) -> [FileNode] {
+        func walk(_ url: URL, _ rel: String, ancestors: Set<String>) -> [FileNode] {
+            let resolved = url.resolvingSymlinksInPath().path
+            guard !ancestors.contains(resolved) else { return [] }
+            var ancestors = ancestors
+            ancestors.insert(resolved)
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return [] }
             var nodes: [FileNode] = []
             for name in names {
                 guard budget > 0 else { break }
                 if ignoredDirectories.contains(name) || (!showHidden && name.hasPrefix(".")) { continue }
-                let child = url.appendingPathComponent(name)
                 let relPath = rel.isEmpty ? name : "\(rel)/\(name)"
+                guard let child = resolve(root: root, relPath) else { continue }
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: child.path, isDirectory: &isDir) else { continue }
                 budget -= 1
                 if isDir.boolValue {
-                    nodes.append(FileNode(name: name, relPath: relPath, isDirectory: true, children: walk(child, relPath)))
+                    nodes.append(FileNode(name: name, relPath: relPath, isDirectory: true,
+                                          children: walk(child, relPath, ancestors: ancestors)))
                 } else {
                     nodes.append(FileNode(name: name, relPath: relPath, isDirectory: false, children: nil))
                 }
@@ -81,24 +87,33 @@ nonisolated enum ProjectFiles {
                 a.isDirectory != b.isDirectory ? a.isDirectory : a.name.localizedStandardCompare(b.name) == .orderedAscending
             }
         }
-        return FileNode(name: root.lastPathComponent, relPath: "", isDirectory: true, children: walk(root, ""))
+        return FileNode(name: root.lastPathComponent, relPath: "", isDirectory: true,
+                        children: walk(root, "", ancestors: []))
     }
 
     /// Relative paths of all files matching `filter` (ignored directories skipped).
+    /// Symlinks that escape the project and directory cycles are not followed.
     nonisolated static func collectFiles(root: URL, maxDepth: Int = 10, filter: (String) -> Bool) -> [String] {
         var result: [String] = []
-        func walk(_ url: URL, _ rel: String, _ depth: Int) {
-            guard depth <= maxDepth, result.count < 5000,
+        func walk(_ url: URL, _ rel: String, _ depth: Int, ancestors: Set<String>) {
+            let resolved = url.resolvingSymlinksInPath().path
+            guard depth <= maxDepth, result.count < 5000, !ancestors.contains(resolved),
                   let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return }
+            var ancestors = ancestors
+            ancestors.insert(resolved)
             for name in names where !ignoredDirectories.contains(name) && !name.hasPrefix(".") {
-                let child = url.appendingPathComponent(name)
                 let relPath = rel.isEmpty ? name : "\(rel)/\(name)"
+                guard let child = resolve(root: root, relPath) else { continue }
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: child.path, isDirectory: &isDir) else { continue }
-                if isDir.boolValue { walk(child, relPath, depth + 1) } else if filter(name) { result.append(relPath) }
+                if isDir.boolValue {
+                    walk(child, relPath, depth + 1, ancestors: ancestors)
+                } else if filter(name) {
+                    result.append(relPath)
+                }
             }
         }
-        walk(root, "", 0)
+        walk(root, "", 0, ancestors: [])
         return result.sorted()
     }
 
@@ -186,8 +201,11 @@ nonisolated enum ProjectFiles {
             written.latin1 = false
             data = Data(((format.bom && !format.latin1) ? "\u{FEFF}" : "").utf8) + Data(output.utf8)
         }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
+        // Replacing a symlink atomically would replace the link itself. Write through
+        // to its target instead; callers that accept untrusted paths must validate first.
+        let destination = isSymlink(url) ? url.resolvingSymlinksInPath() : url
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: destination, options: .atomic)
         return written
     }
 
@@ -226,11 +244,20 @@ nonisolated enum ProjectFiles {
     static func exportZip(root: URL, to destination: URL) async throws {
         let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let copy = staging.appendingPathComponent(root.lastPathComponent)
+        let archive = destination.deletingLastPathComponent()
+            .appendingPathComponent(".verso-export-\(UUID().uuidString).zip")
         try copyProjectFolder(from: root, to: copy)
-        defer { try? FileManager.default.removeItem(at: staging) }
-        try? FileManager.default.removeItem(at: destination)
-        let result = await ProcessRunner.run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", copy.path, destination.path], timeout: 120)
+        defer {
+            try? FileManager.default.removeItem(at: staging)
+            try? FileManager.default.removeItem(at: archive)
+        }
+        let result = await ProcessRunner.run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", copy.path, archive.path], timeout: 120)
         if result.status != 0 { throw VersoError("ZIP export failed: \(result.output)") }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: archive)
+        } else {
+            try FileManager.default.moveItem(at: archive, to: destination)
+        }
     }
 
     /// Import a ZIP (e.g. an Overleaf download) into a new project folder.

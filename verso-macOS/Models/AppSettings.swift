@@ -73,6 +73,8 @@ final class AppSettings {
     var autoCompileDelayMs: Int { didSet { save(autoCompileDelayMs, "autoCompileDelayMs") } }
     var compileTimeoutSeconds: Int { didSet { save(compileTimeoutSeconds, "compileTimeoutSeconds") } }
     var shellEscapeDefault: Bool { didSet { save(shellEscapeDefault, "shellEscapeDefault") } }
+    /// Optional path to a latexmk outside the standard locations.
+    var customLatexmkPath: String { didSet { save(customLatexmkPath, "customLatexmkPath") } }
 
     // References
     var citeCommand: CiteCommand { didSet { save(citeCommand.rawValue, "citeCommand") } }
@@ -101,11 +103,37 @@ final class AppSettings {
         autoCompileDelayMs = value("autoCompileDelayMs", 1500)
         compileTimeoutSeconds = value("compileTimeoutSeconds", 120)
         shellEscapeDefault = value("shellEscapeDefault", false)
+        customLatexmkPath = value("customLatexmkPath", "")
         citeCommand = CiteCommand(rawValue: value("citeCommand", "cite")) ?? .cite
     }
 
     private func save(_ value: Any, _ key: String) {
         defaults.set(value, forKey: key)
+    }
+
+    func restoreDefaults() {
+        autosaveEnabled = true
+        autosaveDelayMs = 1000
+        confirmBeforeDelete = true
+        defaultProjectDir = ""
+        firstRunDone = false
+        appTheme = .system
+        editorFontName = ""
+        editorFontSize = 14
+        editorLineHeight = 1.4
+        tabWidth = 2
+        softWrap = true
+        lineNumbers = true
+        highlightActiveLine = true
+        autocompleteEnabled = true
+        autocloseBrackets = true
+        spellEnabled = false
+        defaultCompiler = .pdflatex
+        autoCompileDelayMs = 1500
+        compileTimeoutSeconds = 120
+        shellEscapeDefault = false
+        customLatexmkPath = ""
+        citeCommand = .cite
     }
 
     /// Effective editor font (falls back to the system monospaced font).

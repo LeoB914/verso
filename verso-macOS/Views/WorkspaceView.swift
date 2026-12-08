@@ -60,9 +60,10 @@ struct WorkspaceView: View {
         }
         if workspace.compileState != .idle {
             ToolbarItem(placement: .primaryAction) {
-                CompileStatusView(state: workspace.compileState)
+                CompileStatusView(state: workspace.compileState, stale: workspace.pdfIsStale)
                     .fixedSize()
                     .padding(.horizontal, 8)
+                    .accessibilityIdentifier("compileStatus")
             }
         }
         ToolbarItem(placement: .primaryAction) {
@@ -93,6 +94,9 @@ struct WorkspaceView: View {
                 .labelStyle(.titleAndIcon)
                 .fixedSize()
                 .help("Compile the document (⌘↩)")
+                .accessibilityLabel("Compile")
+                .accessibilityHint("Compiles the document. The menu contains build and engine commands.")
+                .accessibilityIdentifier("compileButton")
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {
@@ -106,6 +110,7 @@ struct WorkspaceView: View {
 
 private struct CompileStatusView: View {
     let state: CompileState
+    var stale = false
 
     var body: some View {
         switch state {
@@ -114,21 +119,27 @@ private struct CompileStatusView: View {
         case .compiling:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text("Compiling…").foregroundStyle(.secondary)
+                Text("Compiling…")
             }
             .font(.system(size: 12))
         case .success(let duration):
-            Label(String(format: "Compiled in %.1f s", duration), systemImage: "checkmark.circle")
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+            if stale {
+                Label("PDF out of date", systemImage: "exclamationmark.triangle")
+                    .labelStyle(.titleAndIcon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+            } else {
+                Label(String(format: "Compiled in %.1f s", duration), systemImage: "checkmark.circle")
+                    .labelStyle(.titleAndIcon)
+                    .font(.system(size: 12))
+            }
         case .failed(let message):
             Label(message, systemImage: "xmark.octagon")
                 .labelStyle(.titleAndIcon)
                 .font(.system(size: 12))
                 .foregroundStyle(.red)
         case .canceled:
-            Text("Compile canceled").font(.system(size: 12)).foregroundStyle(.secondary)
+            Text("Compile canceled").font(.system(size: 12))
         }
     }
 }
@@ -244,13 +255,15 @@ private struct ConflictBanner: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text("\(document.name) was changed by another program. Your unsaved edits are not saved until you choose a version.")
+            Text(document.isMissing
+                 ? "\(document.name) was deleted or became unreadable. Choose whether to keep your version or reload it."
+                 : "\(document.name) was changed by another program. Your unsaved edits are not saved until you choose a version.")
                 .font(.system(size: 12))
                 .lineLimit(2)
             Spacer()
             Button("Keep My Version") { workspace.keepMyVersion(document) }
                 .help("Overwrite the file on disk with the text in the editor")
-            Button("Load From Disk") { workspace.loadDiskVersion(document) }
+            Button("Load From Disk") { Task { await workspace.loadDiskVersion(document) } }
                 .help("Replace the editor text with the file on disk (your edits stay in Version History)")
         }
         .controlSize(.small)
@@ -366,8 +379,8 @@ struct TabsBar: View {
                     TabItem(document: document, active: document.relPath == workspace.activePath,
                             isMain: document.relPath == workspace.config.mainFile,
                             select: { workspace.activate(document.relPath) },
-                            close: { workspace.closeTab(document.relPath) })
-                        .overlay(MiddleClickArea { workspace.closeTab(document.relPath) })
+                            close: { Task { await workspace.closeTab(document.relPath) } })
+                        .overlay(MiddleClickArea { Task { await workspace.closeTab(document.relPath) } })
                         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width in
                             if widths[document.relPath] != width { widths[document.relPath] = width }
                         }
@@ -386,8 +399,8 @@ struct TabsBar: View {
                             }
                             .onEnded { _ in drop(order) })
                         .contextMenu {
-                            Button("Close") { workspace.closeTab(document.relPath) }
-                            Button("Close Other Tabs") { workspace.closeOtherTabs(document.relPath) }
+                            Button("Close") { Task { await workspace.closeTab(document.relPath) } }
+                            Button("Close Other Tabs") { Task { await workspace.closeOtherTabs(document.relPath) } }
                             Divider()
                             Button("Reveal in Finder") { workspace.reveal(document.relPath) }
                             if document.relPath.hasSuffix(".tex") && document.relPath != workspace.config.mainFile {
@@ -458,9 +471,9 @@ private struct TabItem: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: FileIcon.symbol(for: document.name))
+            Image(systemName: document.isMissing ? "exclamationmark.triangle.fill" : FileIcon.symbol(for: document.name))
                 .font(.system(size: 11))
-                .foregroundStyle(FileIcon.color(for: document.name))
+                .foregroundStyle(document.isMissing ? .orange : FileIcon.color(for: document.name))
             Text(document.name)
                 .font(.system(size: 12, weight: active ? .medium : .regular))
                 .lineLimit(1)
@@ -474,6 +487,7 @@ private struct TabItem: View {
                     .buttonStyle(.borderless)
                     .opacity(hovering || active ? 1 : 0)
                     .help("Close Tab (⌘W)")
+                    .accessibilityLabel("Close \(document.name)")
                 }
             }
             .frame(width: 14)
@@ -489,7 +503,7 @@ private struct TabItem: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
         .onHover { hovering = $0 }
-        .help(document.relPath + (isMain ? " (main file)" : ""))
+        .help(document.relPath + (isMain ? " (main file)" : "") + (document.isMissing ? " (missing)" : ""))
     }
 }
 
@@ -564,6 +578,7 @@ struct FormatToolbar: View {
             Image(systemName: symbol).frame(width: 22, height: 22)
         }
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -705,7 +720,7 @@ private struct BiberMissingBanner: View {
             }
             Spacer()
             if canSwitch {
-                Button("Switch to BibTeX") { workspace.switchBiblatexToBibtex() }
+                Button("Switch to BibTeX") { Task { await workspace.switchBiblatexToBibtex() } }
                     .controlSize(.small)
                     .help("Adds backend=bibtex to \\usepackage{biblatex} and recompiles. A snapshot is taken first.")
             }
@@ -788,6 +803,18 @@ struct StatusBar: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+            if let warning = workspace.historyWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .help(warning)
+            }
+            if let document = workspace.documents.first(where: { $0.hasConflict || $0.isMissing }) {
+                Label(document.isMissing ? "\(document.name) is missing" : "\(document.name) has a conflict",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
             }
             Spacer()
             if let path = workspace.activePath {

@@ -48,11 +48,11 @@ nonisolated struct LogEntry: Identifiable, Hashable {
 
 /// LaTeX log parser for the `-file-line-error` output of pdfLaTeX/XeLaTeX/LuaLaTeX run by latexmk.
 nonisolated enum LogParser {
-    private static let fileLineError = NSRegularExpression(#"^(.+?\.(?:tex|ltx|sty|cls|bib)):(\d+): (.*)$"#)
+    private static let fileLineError = NSRegularExpression(#"^(.+?\.(?:tex|ltx|sty|cls|bib|bbl)):(\d+): (.*)$"#)
     private static let bangError = NSRegularExpression(#"^! (.*)$"#)
     private static let lineRef = NSRegularExpression(#"^\s*l\.(\d+)"#)
-    /// `(./main.tex` or `(/abs/path/main.tex` open-file markers.
-    private static let openFile = NSRegularExpression(#"\((\.?/[^\s()]+\.tex)"#)
+    /// File open/close markers. TeX logs nest these as `(./main.tex (./chapter.tex) …)`.
+    private static let fileEvent = NSRegularExpression(#"\(((?:\.{0,2}/)[^\s()]+\.(?:tex|ltx|sty|cls|bib|bbl))|(\))"#)
     private static let undefinedRef = NSRegularExpression(#"LaTeX Warning: (?:Reference|Label) [`']?([^']+)' on page \S+ undefined on input line (\d+)\."#)
     private static let undefinedCitation = NSRegularExpression(#"(?:LaTeX|Package natbib) Warning: Citation [`']?([^']+)' on page \S+ undefined on input line (\d+)\."#)
     private static let box = NSRegularExpression(#"^(Overfull|Underfull) \\[hv]box \((.*)\)"#)
@@ -65,11 +65,25 @@ nonisolated enum LogParser {
         var entries: [LogEntry] = []
         var seen = Set<String>()
         var currentFile: String?
+        var fileStack: [String] = []
         let lines = log.components(separatedBy: .newlines)
 
         func clean(_ file: String?) -> String? {
             guard let file else { return nil }
             return file.hasPrefix("./") ? String(file.dropFirst(2)) : file
+        }
+        func updateFiles(_ line: String) {
+            let ns = line as NSString
+            for match in fileEvent.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
+                if match.range(at: 1).location != NSNotFound {
+                    let file = clean(ns.substring(with: match.range(at: 1)))
+                    fileStack.append(file ?? "")
+                    currentFile = file
+                } else if match.range(at: 2).location != NSNotFound, !fileStack.isEmpty {
+                    fileStack.removeLast()
+                    currentFile = fileStack.last
+                }
+            }
         }
         func push(_ level: LogLevel, _ file: String?, _ line: Int?, _ message: String, _ excerpt: String?) {
             let key = "\(level)|\(file ?? "")|\(line.map(String.init) ?? "")|\(message)"
@@ -86,7 +100,7 @@ nonisolated enum LogParser {
         while i < lines.count {
             defer { i += 1 }
             let line = lines[i]
-            if let open = openFile.groups(in: line) { currentFile = open[1] }
+            updateFiles(line)
 
             if let m = fileLineError.groups(in: line) {
                 push(.error, clean(m[1]), Int(m[2]), m[3].trimmingCharacters(in: .whitespaces), excerpt(i, 4))
@@ -644,7 +658,8 @@ nonisolated enum BibParser {
         let chars = Array(text.utf16)
         let n = chars.count
         let at: UInt16 = 64, open: UInt16 = 123, close: UInt16 = 125, quote: UInt16 = 34,
-            comma: UInt16 = 44, equals: UInt16 = 61, newline: UInt16 = 10
+            comma: UInt16 = 44, equals: UInt16 = 61, newline: UInt16 = 10,
+            openParen: UInt16 = 40, closeParen: UInt16 = 41
 
         func string(_ a: Int, _ b: Int) -> String {
             a >= b ? "" : String(utf16CodeUnits: Array(chars[a..<b]), count: b - a)
@@ -655,6 +670,21 @@ nonisolated enum BibParser {
             while i < n {
                 let c = chars[i]
                 if c == open { depth += 1 } else if c == close {
+                    depth -= 1
+                    if depth == 0 { return i + 1 }
+                }
+                i += 1
+            }
+            return n
+        }
+        func skipParen(_ openIndex: Int) -> Int {
+            var depth = 0
+            var i = openIndex
+            while i < n {
+                let c = chars[i]
+                if c == open { i = skipGroup(i); continue }
+                if c == openParen { depth += 1 }
+                else if c == closeParen {
                     depth -= 1
                     if depth == 0 { return i + 1 }
                 }
@@ -674,17 +704,20 @@ nonisolated enum BibParser {
         var i = 0
         while i < n {
             guard let atIndex = firstIndex(of: at, from: i, before: n) else { break }
-            guard let brace = firstIndex(of: open, from: atIndex, before: n) else { break }
-            let type = string(atIndex + 1, brace).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let groupEnd = skipGroup(brace)
+            var delimiter = atIndex + 1
+            while delimiter < n, chars[delimiter] != open, chars[delimiter] != openParen { delimiter += 1 }
+            guard delimiter < n else { break }
+            let type = string(atIndex + 1, delimiter).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let groupEnd = chars[delimiter] == open ? skipGroup(delimiter) : skipParen(delimiter)
             if ["comment", "preamble", "string"].contains(type) || type.contains(where: { !$0.isLetter }) {
-                i = max(groupEnd, brace + 1)
+                i = max(groupEnd, delimiter + 1)
                 continue
             }
-            guard let commaIndex = firstIndex(of: comma, from: brace, before: groupEnd) else { i = brace + 1; continue }
+            let contentStart = delimiter + 1
+            guard let commaIndex = firstIndex(of: comma, from: contentStart, before: groupEnd) else { i = delimiter + 1; continue }
             for k in lineCountedUntil..<atIndex where chars[k] == newline { line += 1 }
             lineCountedUntil = atIndex
-            let key = string(brace + 1, commaIndex).trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = string(contentStart, commaIndex).trimmingCharacters(in: .whitespacesAndNewlines)
             var fields: [String: String] = [:]
             var cursor = commaIndex + 1
             while cursor < groupEnd {

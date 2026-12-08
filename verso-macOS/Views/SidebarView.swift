@@ -83,10 +83,14 @@ struct FileTreePanel: View {
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader(title: workspace.name) {
-                Button { newFile(in: "") } label: { Image(systemName: "doc.badge.plus") }.help("New File (⌘N)")
-                Button { newFolder(in: "") } label: { Image(systemName: "folder.badge.plus") }.help("New Folder (⇧⌘N)")
-                Button { importFiles(into: "") } label: { Image(systemName: "square.and.arrow.down") }.help("Add files to the project")
-                Button { workspace.refreshTree() } label: { Image(systemName: "arrow.clockwise") }.help("Refresh")
+                Button { newFile(in: "") } label: { Image(systemName: "doc.badge.plus") }
+                    .help("New File (⌘N)").accessibilityLabel("New File")
+                Button { newFolder(in: "") } label: { Image(systemName: "folder.badge.plus") }
+                    .help("New Folder (⇧⌘N)").accessibilityLabel("New Folder")
+                Button { importFiles(into: "") } label: { Image(systemName: "square.and.arrow.down") }
+                    .help("Add files to the project").accessibilityLabel("Add Files")
+                Button { workspace.refreshTree() } label: { Image(systemName: "arrow.clockwise") }
+                    .help("Refresh").accessibilityLabel("Refresh")
                 agentMenu
             }
             Divider()
@@ -109,6 +113,7 @@ struct FileTreePanel: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 30)
             .contextMenu {
                 Button("New File…") { newFile(in: "") }
                 Button("New Folder…") { newFolder(in: "") }
@@ -134,6 +139,19 @@ struct FileTreePanel: View {
             .onAppear { selection = workspace.activePath }
         }
         .overlay {
+            if (workspace.tree.children ?? []).isEmpty {
+                VStack(spacing: 8) {
+                    Text("No files in this project").font(.callout).foregroundStyle(.secondary)
+                    HStack {
+                        Button("New File") { newFile(in: "") }
+                        Button("Add Files") { importFiles(into: "") }
+                    }
+                    .controlSize(.small)
+                }
+                .padding()
+            }
+        }
+        .overlay {
             if dropTargeted { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2).padding(4) }
         }
     }
@@ -156,6 +174,7 @@ struct FileTreePanel: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Agent Instructions (AGENTS.md, CLAUDE.md)")
+        .accessibilityLabel("Agent Instructions")
     }
 
     private func find(_ path: String, in node: FileNode) -> FileNode? {
@@ -203,7 +222,7 @@ struct FileTreePanel: View {
         }
         Button("Reveal in Finder") { workspace.reveal(node.relPath) }
         Divider()
-        Button("Move to Trash", role: .destructive) { workspace.trash(node.relPath) }
+        Button("Move to Trash", role: .destructive) { Task { await workspace.trash(node.relPath) } }
     }
 
     private func folders(in node: FileNode) -> [String] {
@@ -272,11 +291,20 @@ private struct FileTreeRows<Row: View>: View {
             if let children = node.children {
                 DisclosureGroup(isExpanded: Binding(
                     get: { expanded.contains(node.relPath) },
-                    set: { if $0 { expanded.insert(node.relPath) } else { expanded.remove(node.relPath) } })) {
+                    set: { isExpanded in
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if isExpanded { expanded.insert(node.relPath) }
+                            else { expanded.remove(node.relPath) }
+                        }
+                    })) {
                     FileTreeRows(nodes: children, expanded: $expanded, row: row)
                 } label: { row(node) }
+                .listRowInsets(EdgeInsets(top: 1, leading: 4, bottom: 1, trailing: 4))
+                .listRowSeparator(.hidden)
             } else {
                 row(node)
+                    .listRowInsets(EdgeInsets(top: 1, leading: 4, bottom: 1, trailing: 4))
+                    .listRowSeparator(.hidden)
             }
         }
     }
@@ -289,27 +317,42 @@ private struct FileRow: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             Image(systemName: node.isDirectory ? "folder" : FileIcon.symbol(for: node.name))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(node.isDirectory ? Color.accentColor : FileIcon.color(for: node.name))
-                .frame(width: 16)
-            Text(node.name).lineLimit(1)
+                .frame(width: 20, height: 20)
+                .scaleEffect(hovering ? 1.06 : 1)
+            Text(node.name)
+                .font(.system(size: 13))
+                .lineLimit(1)
             Spacer()
             if isMain {
                 Text("Main")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(Color.accentColor, in: Capsule())
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.25), in: Capsule())
             }
         }
-        .background(isDropTarget ? Color.accentColor.opacity(0.2)
-                    : hovering ? Color.accentColor.opacity(0.12) : .clear,
-                    in: RoundedRectangle(cornerRadius: 4))
-        .contentShape(Rectangle())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isDropTarget ? Color.accentColor.opacity(0.24)
+                      : hovering ? Color.accentColor.opacity(0.14) : .clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(hovering || isDropTarget ? 0.22 : 0),
+                                      lineWidth: 1)
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(.easeInOut(duration: 0.18), value: hovering)
+        .animation(.easeInOut(duration: 0.2), value: isDropTarget)
     }
 }
 
@@ -328,7 +371,9 @@ struct OutlinePanel: View {
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader(title: "Outline") {
-                Button { workspace.reindex() } label: { Image(systemName: "arrow.clockwise") }.help("Refresh")
+                Button { workspace.reindex() } label: { Image(systemName: "arrow.clockwise") }
+                    .help("Refresh")
+                    .accessibilityLabel("Refresh")
             }
             TextField("Filter sections", text: $filter)
                 .textFieldStyle(.roundedBorder)
@@ -387,15 +432,6 @@ struct OutlinePanel: View {
 
 // MARK: - Search
 
-struct SearchResult: Identifiable {
-    var relPath: String
-    var line: Int
-    var column: Int
-    var length: Int
-    var preview: String
-    var id: String { "\(relPath):\(line):\(column)" }
-}
-
 struct SearchPanel: View {
     let workspace: Workspace
     @State private var query = ""
@@ -406,6 +442,11 @@ struct SearchPanel: View {
     @State private var showReplace = false
     @State private var results: [SearchResult] = []
     @State private var searched = false
+    @State private var searching = false
+    @State private var truncated = false
+    @State private var skipped = 0
+    @State private var searchGeneration = 0
+    @State private var searchTask: Task<Void, Never>?
     @FocusState private var focused: Bool
 
     private var regex: NSRegularExpression? {
@@ -428,7 +469,9 @@ struct SearchPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             PanelHeader(title: "Search") {
-                Button { showReplace.toggle() } label: { Image(systemName: "arrow.left.arrow.right") }.help("Toggle replace")
+                Button { showReplace.toggle() } label: { Image(systemName: "arrow.left.arrow.right") }
+                    .help("Toggle replace")
+                    .accessibilityLabel("Toggle replace")
             }
             VStack(spacing: 6) {
                 TextField("Search in project", text: $query)
@@ -448,7 +491,13 @@ struct SearchPanel: View {
                     Toggle("W", isOn: $wholeWord).help("Whole word")
                     Toggle(".*", isOn: $useRegex).help("Regular expression")
                     Spacer()
-                    if searched { Text("\(results.count) results").font(.system(size: 11)).foregroundStyle(.secondary) }
+                    if searching {
+                        ProgressView().controlSize(.small)
+                        Text("Searching…").font(.system(size: 11)).foregroundStyle(.secondary)
+                    } else if searched {
+                        Text("\(truncated ? "First " : "")\(results.count) results\(skipped > 0 ? " · \(skipped) skipped" : "")")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
                 }
                 .toggleStyle(.button)
                 .controlSize(.small)
@@ -496,6 +545,7 @@ struct SearchPanel: View {
 
     private func scheduleSearch() {
         pending?.cancel()
+        searchTask?.cancel()
         let work = DispatchWorkItem { search() }
         pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
@@ -515,29 +565,36 @@ struct SearchPanel: View {
     }
 
     private func search() {
+        searchTask?.cancel()
         guard let regex else {
             results = []
             searched = false
+            searching = false
+            truncated = false
+            skipped = 0
             return
         }
-        searched = true
-        var found: [SearchResult] = []
         let files = workspace.tree.files { ProjectFiles.searchableExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
-        for file in files {
-            guard let text = workspace.content(of: file) else { continue }
-            for (index, line) in text.components(separatedBy: "\n").enumerated() {
-                let ns = line as NSString
-                for match in regex.matches(in: line, range: NSRange(location: 0, length: ns.length)) where match.range.length > 0 {
-                    let previewStart = max(0, match.range.location - 40)
-                    let preview = ns.substring(from: previewStart)
-                    found.append(SearchResult(relPath: file, line: index + 1, column: match.range.location - previewStart + 1,
-                                              length: match.range.length, preview: String(preview.prefix(160))))
-                    if found.count >= 2000 { break }
-                }
-            }
-            if found.count >= 2000 { break }
+        var openTexts: [String: String] = [:]
+        for document in workspace.documents where document.kind == .text { openTexts[document.relPath] = document.text }
+        let root = workspace.root
+        let pattern = regex.pattern
+        let options = regex.options
+        searchGeneration += 1
+        let generation = searchGeneration
+        searched = true
+        searching = true
+        searchTask = Task {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                ProjectSearch.search(root: root, files: files, openTexts: openTexts,
+                                     pattern: pattern, options: options)
+            }.value
+            guard !Task.isCancelled, generation == searchGeneration else { return }
+            results = outcome.results
+            truncated = outcome.truncated
+            skipped = outcome.skipped.count
+            searching = false
         }
-        results = found
     }
 
     private func replaceAll() {
@@ -546,20 +603,38 @@ struct SearchPanel: View {
         guard Prompt.confirm("Replace \(results.count) matches in \(files.count) file\(files.count == 1 ? "" : "s")?",
                              message: "Open files are updated too. A snapshot is taken first, so you can undo this in Version History.",
                              confirm: "Replace All") else { return }
-        workspace.saveAll()
-        // Synchronous: the snapshot must hold the files before they are rewritten.
-        workspace.takeSnapshotNow(reason: "Before replace all")
-        var changed: [String] = []
-        let template = useRegex ? replacement : NSRegularExpression.escapedTemplate(for: replacement)
-        for file in files {
-            guard let url = workspace.url(for: file), let content = try? ProjectFiles.readText(url) else { continue }
-            let replaced = regex.stringByReplacingMatches(in: content.text, range: NSRange(location: 0, length: (content.text as NSString).length), withTemplate: template)
-            guard replaced != content.text else { continue }
-            _ = try? ProjectFiles.writeText(replaced, to: url, format: content.format)
-            changed.append(file)
+        let root = workspace.root
+        let pattern = regex.pattern
+        let options = regex.options
+        let replacementText = replacement
+        let regexMode = useRegex
+        Task {
+            let saveResult = workspace.saveAll()
+            guard !saveResult.hasUnresolved else {
+                AppModel.shared.showError("Resolve the file conflicts before replacing: \(saveResult.unresolvedPaths.joined(separator: ", ")).")
+                return
+            }
+            // The snapshot must hold the files before they are rewritten.
+            let snapshot = await workspace.takeSnapshotNowAsync(reason: "Before replace all")
+            guard snapshot.succeeded else {
+                AppModel.shared.showError("Could not preserve the current state: \(snapshot.error ?? "unknown error"). Nothing was replaced.")
+                return
+            }
+            guard snapshot.preserves(files) else {
+                AppModel.shared.showError("The safety snapshot could not include all files with matches. Nothing was replaced.")
+                return
+            }
+            let outcome = await Task.detached(priority: .userInitiated) {
+                ProjectSearch.replace(root: root, files: Array(files), pattern: pattern,
+                                      options: options, replacement: replacementText, useRegex: regexMode)
+            }.value
+            workspace.reloadOpenDocuments(outcome.changed)
+            search()
+            if !outcome.failures.isEmpty {
+                let details = outcome.failures.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n")
+                AppModel.shared.showError("Replaced in \(outcome.changed.count) file(s), but \(outcome.failures.count) file(s) failed:\n\(details)")
+            }
         }
-        workspace.reloadOpenDocuments(changed)
-        search()
     }
 }
 

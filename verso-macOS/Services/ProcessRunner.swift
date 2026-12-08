@@ -178,17 +178,33 @@ nonisolated struct TexEnvironment {
 
     static let toolNames = ["latexmk", "pdflatex", "xelatex", "lualatex", "biber", "bibtex", "synctex", "texcount", "perl"]
 
-    nonisolated static func detect() async -> TexEnvironment {
+    nonisolated static func detect(customLatexmkPath: String = "") async -> TexEnvironment {
         await ProcessRunner.resolveLoginShellPath()
         var env = TexEnvironment()
         for name in toolNames {
             guard let path = ProcessRunner.which(name) else { continue }
-            let result = await ProcessRunner.run(path, ["--version"], timeout: 4)
-            let firstLine = result.output.split(whereSeparator: \.isNewline)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .first { !$0.isEmpty }
-            env.tools[name] = TexTool(name: name, path: path, version: firstLine.map { String($0.prefix(120)) })
+            env.tools[name] = await tool(named: name, path: path)
+        }
+        let custom = customLatexmkPath.trimmingCharacters(in: .whitespaces)
+        if !custom.isEmpty, FileManager.default.isExecutableFile(atPath: custom) {
+            // A custom TeX bin directory may also provide the engines.
+            let directory = (custom as NSString).deletingLastPathComponent
+            for name in toolNames where env.tools[name] == nil {
+                let candidate = (directory as NSString).appendingPathComponent(name)
+                if FileManager.default.isExecutableFile(atPath: candidate) {
+                    env.tools[name] = await tool(named: name, path: candidate)
+                }
+            }
+            env.tools["latexmk"] = await tool(named: "latexmk", path: custom)
         }
         return env
+    }
+
+    private nonisolated static func tool(named name: String, path: String) async -> TexTool {
+        let result = await ProcessRunner.run(path, ["--version"], timeout: 4)
+        let firstLine = result.output.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+        return TexTool(name: name, path: path, version: firstLine.map { String($0.prefix(120)) })
     }
 }

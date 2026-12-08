@@ -11,6 +11,9 @@ final class EditorDocument: Identifiable {
     /// The file changed on disk while this tab had unsaved edits; saving is paused
     /// until the user keeps one version.
     var hasConflict = false
+    /// The backing file disappeared or became unreadable outside Verso.
+    var isMissing = false
+    var fileError: String?
 
     @ObservationIgnored let storage = NSTextStorage()
     @ObservationIgnored let undoManager = UndoManager()
@@ -40,6 +43,7 @@ final class EditorDocument: Identifiable {
         highlighter.highlightAll(storage)
         savedText = text
         isDirty = false
+        undoManager.removeAllActions()
     }
 
     /// Replace the content after an external change, keeping the cursor nearby.
@@ -52,6 +56,10 @@ final class EditorDocument: Identifiable {
         savedText = text
         isDirty = false
         hasConflict = false
+        isMissing = false
+        fileError = nil
+        // Undo actions refer to the old text and must never run against reloaded content.
+        undoManager.removeAllActions()
         selection = NSRange(location: min(selection.location, storage.length), length: 0)
     }
 
@@ -74,6 +82,23 @@ enum CompileState: Equatable {
     case canceled
 
     var isCompiling: Bool { self == .compiling }
+}
+
+enum SaveOutcome: Equatable {
+    case saved
+    case conflict
+    case missing
+    case unreadable(String)
+    case failed(String)
+    case invalidPath
+
+    var isUnresolved: Bool { self != .saved }
+}
+
+struct SaveAllResult {
+    var outcomes: [String: SaveOutcome] = [:]
+    var hasUnresolved: Bool { outcomes.values.contains(where: \.isUnresolved) }
+    var unresolvedPaths: [String] { outcomes.filter { $0.value.isUnresolved }.map(\.key).sorted() }
 }
 
 enum SidebarTab: String, CaseIterable, Identifiable {
@@ -139,6 +164,10 @@ final class Workspace {
     /// The last compile needed Biber, which is not installed.
     var biberMissing = false
     var pdfVersion = 0
+    /// The visible PDF predates the current source or the last compile failed.
+    var pdfIsStale = false
+    /// Last snapshot problem; shown in the status bar until a snapshot succeeds.
+    var historyWarning: String?
     var wordCount: TexcountResult?
 
     // Project index
@@ -166,6 +195,7 @@ final class Workspace {
     @ObservationIgnored private var autosaveWork: [String: DispatchWorkItem] = [:]
     @ObservationIgnored private var autoCompileWork: DispatchWorkItem?
     @ObservationIgnored private var reindexWork: DispatchWorkItem?
+    @ObservationIgnored private var reindexTask: Task<Void, Never>?
     @ObservationIgnored private var watcherWork: DispatchWorkItem?
     @ObservationIgnored private var snapshotTimer: Timer?
     @ObservationIgnored private var restoringState = true
@@ -193,7 +223,8 @@ final class Workspace {
         }
         self.root = root
         name = root.lastPathComponent
-        var config = ProjectConfig.read(root: root) ?? {
+        let existingConfig = ProjectConfig.read(root: root)
+        var config = existingConfig ?? {
             var fresh = ProjectConfig()
             fresh.compiler = AppSettings.shared.defaultCompiler
             fresh.shellEscape = AppSettings.shared.shellEscapeDefault
@@ -201,6 +232,9 @@ final class Workspace {
         }()
         if config.mainFile.isEmpty || !FileManager.default.fileExists(atPath: root.appendingPathComponent(config.mainFile).path) {
             config.mainFile = ProjectConfig.detectMainFile(root: root)
+        }
+        if existingConfig == nil, let detected = ProjectConfig.detectCompiler(root: root, mainFile: config.mainFile) {
+            config.compiler = detected
         }
         try? config.write(root: root)
         self.config = config
@@ -231,6 +265,7 @@ final class Workspace {
         snapshotTimer?.invalidate()
         autoCompileWork?.cancel()
         reindexWork?.cancel()
+        reindexTask?.cancel()
         autosaveWork.values.forEach { $0.cancel() }
     }
 
@@ -270,6 +305,14 @@ final class Workspace {
 
     func refreshTree() {
         tree = ProjectFiles.tree(root: root)
+    }
+
+    func refreshTreeAsync() async {
+        let root = self.root
+        let tree = await Task.detached(priority: .utility) {
+            ProjectFiles.tree(root: root)
+        }.value
+        self.tree = tree
     }
 
     @discardableResult
@@ -314,10 +357,11 @@ final class Workspace {
         if from != index { persistUIState() }
     }
 
-    func closeTab(_ relPath: String) {
+    func closeTab(_ relPath: String) async {
         guard let index = documents.firstIndex(where: { $0.relPath == relPath }) else { return }
         let document = documents[index]
         if document.isDirty {
+            var confirmedDiscard = false
             if settings.autosaveEnabled {
                 save(document)
             } else {
@@ -330,16 +374,26 @@ final class Workspace {
                 switch alert.runModal() {
                 case .alertFirstButtonReturn: save(document)
                 case .alertSecondButtonReturn: return
-                default: document.isDirty = false
+                default: confirmedDiscard = true
                 }
             }
             // Saving can be refused (file changed on disk) — never drop the edits silently.
-            if document.isDirty, !Prompt.confirm("\(document.name) could not be saved.",
-                                                 message: document.hasConflict ? "The file was changed on disk by another program. Closing discards your unsaved edits (they stay in Version History)." : "Closing discards your unsaved edits.",
-                                                 confirm: "Close Without Saving", destructive: true) {
-                return
+            if document.isDirty {
+                if !confirmedDiscard {
+                    guard Prompt.confirm("\(document.name) could not be saved.",
+                                         message: document.hasConflict ? "The file was changed on disk by another program. Closing discards your unsaved edits (they stay in Version History)." : "Closing discards your unsaved edits.",
+                                         confirm: "Close Without Saving", destructive: true) else { return }
+                }
+                let snapshot = await takeSnapshotNowAsync(reason: "Before closing unsaved tab")
+                guard snapshot.succeeded else {
+                    app.showError("Could not preserve the unsaved changes: \(snapshot.error ?? "unknown error"). The tab was not closed.")
+                    return
+                }
+                guard snapshot.preserves([document.relPath]) else {
+                    app.showError("The safety snapshot could not include \(document.relPath). The tab was not closed.")
+                    return
+                }
             }
-            if document.isDirty { takeSnapshotNow(reason: "Before closing unsaved tab") }
         }
         documents.remove(at: index)
         if activePath == relPath {
@@ -348,18 +402,36 @@ final class Workspace {
         persistUIState()
     }
 
-    func closeOtherTabs(_ relPath: String) {
-        for document in documents where document.relPath != relPath { closeTab(document.relPath) }
+    func closeOtherTabs(_ relPath: String) async {
+        for document in documents where document.relPath != relPath { await closeTab(document.relPath) }
     }
 
-    /// Save a tab. Refuses (and flags a conflict) when another program changed the
-    /// file since it was opened or last saved, unless `force` is set.
-    func save(_ document: EditorDocument, force: Bool = false) {
-        guard document.kind == .text, let url = url(for: document.relPath) else { return }
+    /// Save a tab. Refuses (and flags a conflict) when another program changed,
+    /// deleted or made the file unreadable, unless `force` is set.
+    @discardableResult
+    func save(_ document: EditorDocument, force: Bool = false) -> SaveOutcome {
+        guard document.kind == .text else { return .saved }
+        guard let url = url(for: document.relPath) else { return .invalidPath }
         autosaveWork[document.relPath]?.cancel()
-        if !force, let disk = try? ProjectFiles.readText(url), !EditorDocument.same(disk.text, document.savedText) {
-            document.hasConflict = true
-            return
+        if !force {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+                document.isMissing = true
+                document.hasConflict = true
+                return .missing
+            }
+            do {
+                let disk = try ProjectFiles.readText(url)
+                if !EditorDocument.same(disk.text, document.savedText) {
+                    document.hasConflict = true
+                    document.fileError = nil
+                    return .conflict
+                }
+            } catch {
+                document.hasConflict = true
+                document.fileError = error.localizedDescription
+                return .unreadable(error.localizedDescription)
+            }
         }
         let text = document.text
         do {
@@ -371,8 +443,13 @@ final class Workspace {
             document.savedText = text
             document.isDirty = false
             document.hasConflict = false
+            document.isMissing = false
+            document.fileError = nil
+            return .saved
         } catch {
+            document.fileError = error.localizedDescription
             app.showError("Could not save \(document.relPath): \(error.localizedDescription)")
+            return .failed(error.localizedDescription)
         }
     }
 
@@ -383,11 +460,24 @@ final class Workspace {
 
     /// Conflict resolution: replace the editor's text with the file on disk.
     /// The unsaved edits are kept in a snapshot first.
-    func loadDiskVersion(_ document: EditorDocument) {
-        guard let url = url(for: document.relPath), let file = try? ProjectFiles.readText(url) else { return }
-        takeSnapshotNow(reason: "Before loading external changes")
+    func loadDiskVersion(_ document: EditorDocument) async {
+        guard let url = url(for: document.relPath), let file = try? ProjectFiles.readText(url) else {
+            app.showError("Could not read \(document.relPath) from disk.")
+            return
+        }
+        let snapshot = await takeSnapshotNowAsync(reason: "Before loading external changes")
+        guard snapshot.succeeded else {
+            app.showError("Could not preserve the current state: \(snapshot.error ?? "unknown error"). The file was not reloaded.")
+            return
+        }
+        guard snapshot.preserves([document.relPath]) else {
+            app.showError("The safety snapshot could not include \(document.relPath). The file was not reloaded.")
+            return
+        }
         document.format = file.format
         document.reload(text: file.text)
+        document.isMissing = false
+        document.fileError = nil
         scheduleReindex()
     }
 
@@ -395,14 +485,20 @@ final class Workspace {
         if let document = activeDocument { save(document) }
     }
 
-    func saveAll() {
-        for document in documents where document.isDirty { save(document) }
+    @discardableResult
+    func saveAll() -> SaveAllResult {
+        var result = SaveAllResult()
+        for document in documents where document.isDirty {
+            result.outcomes[document.relPath] = save(document)
+        }
+        return result
     }
 
     /// Called by the editor after every text change.
     func documentDidChange(_ document: EditorDocument) {
         let dirty = !document.textEquals(document.savedText)
         if document.isDirty != dirty { document.isDirty = dirty }
+        if dirty, pdfURL != nil { pdfIsStale = true }
         if dirty && settings.autosaveEnabled {
             autosaveWork[document.relPath]?.cancel()
             let work = DispatchWorkItem { [weak self, weak document] in
@@ -485,7 +581,7 @@ final class Workspace {
         }
     }
 
-    func trash(_ relPath: String) {
+    func trash(_ relPath: String) async {
         guard let url = url(for: relPath) else { return }
         if settings.confirmBeforeDelete {
             let alert = NSAlert()
@@ -494,11 +590,23 @@ final class Workspace {
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
+        let affected = documents.filter { $0.relPath == relPath || $0.relPath.hasPrefix(relPath + "/") }
+        if affected.contains(where: \.isDirty) {
+            let snapshot = await takeSnapshotNowAsync(reason: "Before moving files to the Trash")
+            guard snapshot.succeeded else {
+                app.showError("Could not preserve unsaved changes: \(snapshot.error ?? "unknown error"). Nothing was moved to the Trash.")
+                return
+            }
+            guard snapshot.preserves(Set(affected.map(\.relPath))) else {
+                app.showError("The safety snapshot could not include all affected files. Nothing was moved to the Trash.")
+                return
+            }
+        }
         do {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            for document in documents where document.relPath == relPath || document.relPath.hasPrefix(relPath + "/") {
+            for document in affected {
                 document.isDirty = false
-                closeTab(document.relPath)
+                await closeTab(document.relPath)
             }
             refreshTree()
         } catch {
@@ -537,6 +645,25 @@ final class Workspace {
         if let url = url(for: relPath) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }
 
+    /// Export the compiled PDF to a user-chosen location.
+    func exportPDF() {
+        guard let pdfURL else { return }
+        if pdfIsStale {
+            guard Prompt.confirm("The PDF may be out of date.",
+                                 message: "The source changed or the last compile failed. Export this PDF anyway?",
+                                 confirm: "Export") else { return }
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = (name.isEmpty ? "Verso" : name) + ".pdf"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            try Data(contentsOf: pdfURL).write(to: destination, options: .atomic)
+        } catch {
+            app.showError("Could not export the PDF: \(error.localizedDescription)")
+        }
+    }
+
     /// Image picker for "Insert image": copies into `figures/` when needed, inserts a figure block.
     func insertImage() {
         let panel = NSOpenPanel()
@@ -550,11 +677,21 @@ final class Workspace {
         } else {
             let figures = root.appendingPathComponent("figures")
             try? FileManager.default.createDirectory(at: figures, withIntermediateDirectories: true)
-            let destination = figures.appendingPathComponent(picked.lastPathComponent)
-            if !FileManager.default.fileExists(atPath: destination.path) {
-                try? FileManager.default.copyItem(at: picked, to: destination)
+            var destination = figures.appendingPathComponent(picked.lastPathComponent)
+            var counter = 1
+            while FileManager.default.fileExists(atPath: destination.path) {
+                counter += 1
+                let base = picked.deletingPathExtension().lastPathComponent
+                let ext = picked.pathExtension
+                destination = figures.appendingPathComponent(ext.isEmpty ? "\(base) \(counter)" : "\(base) \(counter).\(ext)")
             }
-            relPath = "figures/\(picked.lastPathComponent)"
+            do {
+                try FileManager.default.copyItem(at: picked, to: destination)
+                relPath = "figures/\(destination.lastPathComponent)"
+            } catch {
+                app.showError("Could not copy the image: \(error.localizedDescription)")
+                return
+            }
             refreshTree()
         }
         // \includegraphics resolves paths from the main file's folder.
@@ -585,23 +722,42 @@ final class Workspace {
             guard let self else { return }
             let events = self.pendingEvents
             self.pendingEvents = []
-            // A plain content change (e.g. our own autosave) needs no new file tree.
-            if events.contains(where: \.changesStructure) { self.refreshTree() }
+            let structural = events.contains(where: \.changesStructure)
+            if structural {
+                Task { await self.refreshTreeAsync(); self.scheduleReindex() }
+            }
             let rootPath = self.root.resolvingSymlinksInPath().path
             let touched = Set(events.map(\.path))
             let rescanAll = events.contains(where: \.mustRescan)
             for document in self.documents where document.kind == .text {
-                guard let url = self.url(for: document.relPath),
-                      rescanAll || touched.contains(rootPath + "/" + document.relPath),
-                      let file = try? ProjectFiles.readText(url), !EditorDocument.same(file.text, document.savedText) else { continue }
-                if document.isDirty {
-                    document.hasConflict = true
-                } else {
-                    document.format = file.format
-                    document.reload(text: file.text)
+                let url = self.url(for: document.relPath)
+                let exists = url.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+                let relevant = rescanAll || touched.contains(rootPath + "/" + document.relPath)
+                    || (structural && !exists)
+                guard relevant else { continue }
+                guard let url, exists else {
+                    document.isMissing = true
+                    if document.isDirty { document.hasConflict = true }
+                    continue
+                }
+                do {
+                    let file = try ProjectFiles.readText(url)
+                    document.isMissing = false
+                    document.fileError = nil
+                    guard !EditorDocument.same(file.text, document.savedText) else { continue }
+                    if document.isDirty {
+                        document.hasConflict = true
+                    } else {
+                        document.format = file.format
+                        document.reload(text: file.text)
+                    }
+                } catch {
+                    document.isMissing = true
+                    document.fileError = error.localizedDescription
+                    if document.isDirty { document.hasConflict = true }
                 }
             }
-            self.scheduleReindex()
+            if !structural { self.scheduleReindex() }
         }
         watcherWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
@@ -635,12 +791,20 @@ final class Workspace {
             pendingCompile = true
             return
         }
+        if !app.texDetected { await app.detectTex() }
         guard let latexmk = app.tex.tools["latexmk"] else {
             compileState = .failed("latexmk not found")
             app.showTexMissing()
             return
         }
-        saveAll()
+        let saveResult = saveAll()
+        guard !saveResult.hasUnresolved else {
+            compileState = .failed("Unresolved file conflicts")
+            pdfIsStale = pdfURL != nil
+            let names = saveResult.unresolvedPaths.joined(separator: ", ")
+            app.showError("Compilation paused because these files could not be saved safely: \(names). Resolve the conflicts, then compile again.")
+            return
+        }
         if config.mainFile.isEmpty { config.mainFile = ProjectConfig.detectMainFile(root: root); saveConfig() }
         guard !config.mainFile.isEmpty, let mainURL = url(for: config.mainFile),
               FileManager.default.fileExists(atPath: mainURL.path) else {
@@ -669,34 +833,41 @@ final class Workspace {
 
         if outcome.canceled {
             compileState = .canceled
+            pdfIsStale = pdfURL != nil
             pendingCompile = false
             return
         }
         let base = mainURL.deletingPathExtension().lastPathComponent
         let logURL = buildDirectory.appendingPathComponent(base + ".log")
-        let log = (try? String(contentsOf: logURL, encoding: .utf8))
-            ?? (try? String(contentsOf: logURL, encoding: .isoLatin1)) ?? ""
-        var entries = LogParser.parse(log)
-        if log.isEmpty || outcome.status != 0 {
-            // Biber / latexmk problems only show up on the console.
-            for entry in LogParser.parse(outcome.output) where entry.level == .error && !entries.contains(where: { $0.message == entry.message }) {
-                entries.append(entry)
-            }
-        }
-        // Paths in the log are relative to the main file's folder; make them project-relative.
         let mainDir = (config.mainFile as NSString).deletingLastPathComponent
-        logEntries = entries.map { entry in
-            var entry = entry
-            if let file = entry.file {
-                if file.hasPrefix("/") {
-                    let rootPath = root.standardizedFileURL.path + "/"
-                    entry.file = file.hasPrefix(rootPath) ? String(file.dropFirst(rootPath.count)) : file
-                } else if !mainDir.isEmpty {
-                    entry.file = (mainDir as NSString).appendingPathComponent(file)
+        let root = self.root
+        let consoleOutput = outcome.output
+        let status = outcome.status
+        logEntries = await Task.detached(priority: .userInitiated) {
+            let log = (try? String(contentsOf: logURL, encoding: .utf8))
+                ?? (try? String(contentsOf: logURL, encoding: .isoLatin1)) ?? ""
+            var entries = LogParser.parse(log)
+            if log.isEmpty || status != 0 {
+                // Biber / latexmk problems only show up on the console.
+                for entry in LogParser.parse(consoleOutput) where entry.level == .error
+                    && !entries.contains(where: { $0.message == entry.message }) {
+                    entries.append(entry)
                 }
             }
-            return entry
-        }
+            // Paths in the log are relative to the main file's folder; make them project-relative.
+            return entries.map { entry in
+                var entry = entry
+                if let file = entry.file {
+                    if file.hasPrefix("/") {
+                        let rootPath = root.standardizedFileURL.path + "/"
+                        entry.file = file.hasPrefix(rootPath) ? String(file.dropFirst(rootPath.count)) : file
+                    } else if !mainDir.isEmpty {
+                        entry.file = (mainDir as NSString).appendingPathComponent(file)
+                    }
+                }
+                return entry
+            }
+        }.value
         let errors = logEntries.filter { $0.level == .error }.count
         let pdfExists = pdfURL.map { url in
             ((try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? .distantPast) >= started.addingTimeInterval(-1)
@@ -707,11 +878,13 @@ final class Workspace {
             problemsVisible = true
         } else if outcome.status == 0 && pdfURL != nil {
             compileState = .success(Date().timeIntervalSince(started))
+            pdfIsStale = false
             pdfVersion += 1
             takeSnapshot(reason: "Compiled")
             refreshWordCount()
         } else {
             compileState = .failed(errors > 0 ? "\(errors) error\(errors == 1 ? "" : "s")" : "Compilation failed")
+            pdfIsStale = pdfURL != nil
             problemsVisible = true
             if pdfExists { pdfVersion += 1 }
         }
@@ -726,20 +899,37 @@ final class Workspace {
     func biblatexBibtexSwitch() -> (relPath: String, text: String, format: TextFormat)? {
         let texFiles = ProjectFiles.collectFiles(root: root) { ["tex", "ltx"].contains(($0 as NSString).pathExtension.lowercased()) }
         for file in [config.mainFile] + texFiles.filter({ $0 != config.mainFile }) {
-            guard let text = content(of: file), let switched = BiblatexBackend.switchToBibtex(text),
-                  let url = url(for: file), let format = try? ProjectFiles.readText(url).format else { continue }
-            return (file, switched, format)
+            guard let url = url(for: file), let disk = try? ProjectFiles.readText(url),
+                  let switched = BiblatexBackend.switchToBibtex(disk.text) else { continue }
+            return (file, switched, disk.format)
         }
         return nil
     }
 
     /// Apply `biblatexBibtexSwitch()` and recompile from scratch.
-    func switchBiblatexToBibtex() {
-        saveAll()
+    func switchBiblatexToBibtex() async {
+        let saveResult = saveAll()
+        guard !saveResult.hasUnresolved else {
+            app.showError("Resolve the file conflicts before switching the bibliography backend.")
+            return
+        }
         guard let change = biblatexBibtexSwitch(), let url = url(for: change.relPath) else { return }
-        // Synchronous: the snapshot must hold the file before it is rewritten.
-        takeSnapshotNow(reason: "Before switching biblatex to BibTeX")
-        guard (try? ProjectFiles.writeText(change.text, to: url, format: change.format)) != nil else { return }
+        // The snapshot must hold the file before it is rewritten.
+        let snapshot = await takeSnapshotNowAsync(reason: "Before switching biblatex to BibTeX")
+        guard snapshot.succeeded else {
+            app.showError("Could not preserve the current state: \(snapshot.error ?? "unknown error"). The bibliography backend was not changed.")
+            return
+        }
+        guard snapshot.preserves([change.relPath]) else {
+            app.showError("The safety snapshot could not include \(change.relPath). The bibliography backend was not changed.")
+            return
+        }
+        do {
+            _ = try ProjectFiles.writeText(change.text, to: url, format: change.format)
+        } catch {
+            app.showError("Could not switch the bibliography backend: \(error.localizedDescription)")
+            return
+        }
         reloadOpenDocuments([change.relPath])
         biberMissing = false
         cleanBuild()
@@ -855,13 +1045,14 @@ final class Workspace {
         let generation = reindexGeneration
         let root = self.root, mainFile = config.mainFile, activePath = self.activePath, cache = parseCache
         let files = tree.files { ProjectIndex.indexedExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
-        Task { [weak self] in
+        reindexTask?.cancel()
+        reindexTask = Task { [weak self] in
             let index = await Task.detached(priority: .userInitiated) {
                 ProjectIndex.build(root: root, mainFile: mainFile, fallbackFile: activePath, openTexts: openTexts,
                                    files: files, cache: cache)
             }.value
             // A newer reindex may have started meanwhile; only the latest result counts.
-            guard let self, self.reindexGeneration == generation else { return }
+            guard let self, !Task.isCancelled, self.reindexGeneration == generation else { return }
             self.labels = index.labels
             self.definitions = index.definitions
             self.outline = index.outline
@@ -944,25 +1135,69 @@ final class Workspace {
         return result
     }
 
+    func dirtyFormats() -> [String: TextFormat] {
+        var result: [String: TextFormat] = [:]
+        for document in documents where document.isDirty && document.kind == .text { result[document.relPath] = document.format }
+        return result
+    }
+
+    private func applySnapshotResult(_ result: SnapshotResult) {
+        if let error = result.error {
+            historyWarning = error
+        } else if !result.warnings.isEmpty {
+            historyWarning = "Last snapshot skipped \(result.warnings.count) file\(result.warnings.count == 1 ? "" : "s")."
+        } else {
+            historyWarning = nil
+        }
+    }
+
     /// Snapshot synchronously — use before the app itself rewrites files, so the
     /// snapshot is guaranteed to hold the state before the change.
-    func takeSnapshotNow(reason: String, label: String? = nil) {
-        HistoryStore.create(root: root, reason: reason, label: label, overrides: dirtyOverrides())
+    @discardableResult
+    func takeSnapshotNow(reason: String, label: String? = nil) -> SnapshotResult {
+        let result = HistoryStore.createResult(root: root, reason: reason, label: label,
+                                               overrides: dirtyOverrides(), formatOverrides: dirtyFormats())
+        applySnapshotResult(result)
+        return result
+    }
+
+    /// Same safety barrier as `takeSnapshotNow`, but the file IO runs off the main thread.
+    func takeSnapshotNowAsync(reason: String, label: String? = nil) async -> SnapshotResult {
+        let root = self.root
+        let overrides = dirtyOverrides()
+        let formats = dirtyFormats()
+        let result = await Task.detached(priority: .userInitiated) {
+            HistoryStore.createResult(root: root, reason: reason, label: label,
+                                      overrides: overrides, formatOverrides: formats)
+        }.value
+        applySnapshotResult(result)
+        return result
     }
 
     func takeSnapshot(reason: String, label: String? = nil) {
         let root = self.root
         let overrides = dirtyOverrides()
-        Task.detached(priority: .utility) {
-            HistoryStore.create(root: root, reason: reason, label: label, overrides: overrides)
+        let formats = dirtyFormats()
+        Task.detached(priority: .utility) { [weak self] in
+            let result = HistoryStore.createResult(root: root, reason: reason, label: label,
+                                                   overrides: overrides, formatOverrides: formats)
+            Task { @MainActor [weak self] in self?.applySnapshotResult(result) }
         }
     }
 
     /// Reload open, unmodified buffers after the app itself rewrote files (restore, replace all).
     func reloadOpenDocuments(_ relPaths: [String]) {
         for document in documents where relPaths.contains(document.relPath) {
-            guard let url = url(for: document.relPath), let file = try? ProjectFiles.readText(url) else { continue }
+            guard let url = url(for: document.relPath),
+                  FileManager.default.fileExists(atPath: url.path),
+                  let file = try? ProjectFiles.readText(url) else {
+                document.isMissing = true
+                if document.isDirty { document.hasConflict = true }
+                continue
+            }
             document.format = file.format
+            document.isMissing = false
+            document.fileError = nil
             document.reload(text: file.text)
         }
         reindex()
@@ -1038,6 +1273,7 @@ nonisolated struct ProjectIndex {
         var figureFiles = Set<String>()
         var ambiguousFigures = Set<String>()
         for file in texFiles {
+            if Task.isCancelled { return index }
             guard let parsed = cached(file, { parse($0, file: file) }) else { continue }
             let structure = parsed.structure
             structures[file] = structure
@@ -1054,12 +1290,18 @@ nonisolated struct ProjectIndex {
         func resolveInput(_ key: String, from file: String) -> String? {
             var target = key
             if (target as NSString).pathExtension.isEmpty { target += ".tex" }
-            let dir = (file as NSString).deletingLastPathComponent
-            let candidates = [target, dir.isEmpty ? target : "\(dir)/\(target)"]
-                .map { ($0 as NSString).standardizingPath }
-            return candidates.first { structures[$0] != nil }
+            // TeX resolves ordinary inputs against the compilation directory (the main
+            // file's folder). Fall back to the including file for project conventions.
+            let mainDir = (mainFile as NSString).deletingLastPathComponent
+            let includeDir = (file as NSString).deletingLastPathComponent
+            var candidates = [mainDir.isEmpty ? target : "\(mainDir)/\(target)", target]
+            if !includeDir.isEmpty { candidates.append("\(includeDir)/\(target)") }
+            var seen = Set<String>()
+            return candidates.map { ($0 as NSString).standardizingPath }
+                .first { seen.insert($0).inserted && structures[$0] != nil }
         }
         func visit(_ file: String) {
+            if Task.isCancelled { return }
             guard !visited.contains(file), let structure = structures[file] else { return }
             visited.insert(file)
             let inputs = structure.references.filter { $0.kind == .input }
@@ -1094,6 +1336,7 @@ nonisolated struct ProjectIndex {
         if index.outline.isEmpty, let file = fallbackFile, structures[file] != nil { visit(file) }
 
         for file in all where file.lowercased().hasSuffix(".bib") {
+            if Task.isCancelled { return index }
             if let entries = cached(file, { BibParser.parse($0, file: file) }) { index.bibEntries += entries }
         }
         return index

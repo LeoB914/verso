@@ -166,6 +166,7 @@ struct CommandPalette: View {
                 }
             },
             PaletteItem(id: "wordcount", title: "Word Count Details…", detail: "", symbol: "textformat.123") { workspace.showWordCount = true },
+            PaletteItem(id: "pdf", title: "Export PDF…", detail: "", symbol: "square.and.arrow.down") { workspace.exportPDF() },
             PaletteItem(id: "zip", title: "Export Project as ZIP…", detail: "", symbol: "doc.zipper") { model.exportZip(workspace.root) },
             PaletteItem(id: "template", title: "Save Project as Template…", detail: "", symbol: "square.on.square") { model.saveAsTemplate(workspace.root) },
             PaletteItem(id: "reveal", title: "Reveal Project in Finder", detail: "", symbol: "folder") {
@@ -195,6 +196,8 @@ struct HistorySheet: View {
     @State private var selected: Snapshot?
     @State private var contents: [String: String] = [:]
     @State private var selectedFile: String?
+    @State private var restoring = false
+    @State private var loadingContents = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -202,6 +205,9 @@ struct HistorySheet: View {
                 Text("Version History").font(.headline)
                 Text("Snapshots are taken on open, after each successful compile and every 5 minutes while you work.")
                     .font(.caption).foregroundStyle(.secondary)
+                if restoring || loadingContents {
+                    ProgressView().controlSize(.small)
+                }
                 Spacer()
                 Button("Save Labelled Version…") {
                     if let label = Prompt.text(title: "Save Labelled Version", message: "Label for this version:", confirm: "Save") {
@@ -226,6 +232,12 @@ struct HistorySheet: View {
                             } else {
                                 Text(snapshot.reason)
                             }
+                            if let warnings = snapshot.warnings, !warnings.isEmpty {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                    .font(.system(size: 10))
+                                    .help(warnings.map { "\($0.path): \($0.message)" }.joined(separator: "\n"))
+                            }
                         }
                         .font(.system(size: 12))
                         Text(snapshot.date.formatted(date: .abbreviated, time: .shortened))
@@ -249,8 +261,9 @@ struct HistorySheet: View {
                                 guard let file = selectedFile else { return }
                                 restore(selected, only: file)
                             }
-                            .disabled(selectedFile == nil)
+                            .disabled(selectedFile == nil || restoring)
                             Button("Restore Whole Project") { restore(selected, only: nil) }
+                                .disabled(restoring)
                         }
                         .padding(8)
                         Divider()
@@ -270,9 +283,26 @@ struct HistorySheet: View {
         .onAppear(perform: load)
         .onChange(of: selected) { _, snapshot in
             guard let snapshot else { contents = [:]; return }
-            contents = HistoryStore.contents(root: workspace.root, snapshot: snapshot)
-            let changed = contents.keys.sorted().first { (workspace.content(of: $0) ?? "") != contents[$0] }
-            selectedFile = changed ?? (contents[workspace.activePath ?? ""] != nil ? workspace.activePath : contents.keys.sorted().first)
+            loadContents(snapshot)
+        }
+    }
+
+    private func loadContents(_ snapshot: Snapshot) {
+        let root = workspace.root
+        let id = snapshot.id
+        loadingContents = true
+        Task {
+            let loaded = await Task.detached(priority: .userInitiated) {
+                HistoryStore.contents(root: root, snapshot: snapshot)
+            }.value
+            guard selected?.id == id else {
+                loadingContents = false
+                return
+            }
+            contents = loaded
+            let changed = loaded.keys.sorted().first { (workspace.content(of: $0) ?? "") != loaded[$0] }
+            selectedFile = changed ?? (loaded[workspace.activePath ?? ""] != nil ? workspace.activePath : loaded.keys.sorted().first)
+            loadingContents = false
         }
     }
 
@@ -293,42 +323,74 @@ struct HistorySheet: View {
         guard Prompt.confirm("Restore \(what) to the version from \(snapshot.date.formatted(date: .abbreviated, time: .shortened))?",
                              message: "The current state is saved as a snapshot first, so this can be undone.", confirm: "Restore") else { return }
         let overrides = workspace.dirtyOverrides()
-        workspace.saveAll()
-        let restored = HistoryStore.restore(root: workspace.root, snapshot: snapshot, only: file, overrides: overrides)
-        workspace.refreshTree()
-        workspace.reloadOpenDocuments(restored)
-        load()
+        let formats = workspace.dirtyFormats()
+        let saveResult = workspace.saveAll()
+        guard !saveResult.hasUnresolved else {
+            AppModel.shared.showError("Resolve the file conflicts before restoring: \(saveResult.unresolvedPaths.joined(separator: ", ")).")
+            return
+        }
+        let root = workspace.root
+        restoring = true
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                HistoryStore.restoreResult(root: root, snapshot: snapshot, only: file,
+                                           overrides: overrides, formatOverrides: formats)
+            }.value
+            workspace.refreshTree()
+            workspace.reloadOpenDocuments(result.restored)
+            load()
+            restoring = false
+            if let error = result.error {
+                AppModel.shared.showError(error)
+            } else if !result.failures.isEmpty {
+                let details = result.failures.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n")
+                AppModel.shared.showError("Some files could not be restored:\n\(details)")
+            } else if !result.warnings.isEmpty {
+                AppModel.shared.showError("The restore completed, but the safety snapshot skipped \(result.warnings.count) file(s).")
+            }
+        }
     }
 }
 
 private struct SnapshotDiff: View {
     let old: String
     let new: String
+    @State private var ops: [LineDiff.Op] = []
 
     var body: some View {
-        let ops = LineDiff.diff(old, new)
-        if old == new {
-            Text("This file is unchanged since the snapshot.")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(ops.enumerated()), id: \.offset) { _, op in
-                        switch op {
-                        case .same(let line): row(" ", line, .clear, .primary)
-                        case .removed(let line): row("−", line, Color.red.opacity(0.14), .primary)
-                        case .added(let line): row("+", line, Color.green.opacity(0.16), .primary)
+        Group {
+            if old == new {
+                Text("This file is unchanged since the snapshot.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if ops.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView([.vertical, .horizontal]) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(ops.enumerated()), id: \.offset) { _, op in
+                            switch op {
+                            case .same(let line): row(" ", line, .clear, .primary)
+                            case .removed(let line): row("−", line, Color.red.opacity(0.14), .primary)
+                            case .added(let line): row("+", line, Color.green.opacity(0.16), .primary)
+                            }
                         }
                     }
+                    .padding(.vertical, 6)
+                    .textSelection(.enabled)
                 }
-                .padding(.vertical, 6)
-                .textSelection(.enabled)
+                .background(Color(nsColor: .textBackgroundColor))
+                .overlay(alignment: .topTrailing) {
+                    Text("− snapshot   + current").font(.caption).foregroundStyle(.secondary).padding(6)
+                }
             }
-            .background(Color(nsColor: .textBackgroundColor))
-            .overlay(alignment: .topTrailing) {
-                Text("− snapshot   + current").font(.caption).foregroundStyle(.secondary).padding(6)
-            }
+        }
+        .task(id: old.hashValue ^ new.hashValue) {
+            ops = []
+            ops = await Task.detached(priority: .userInitiated) {
+                LineDiff.diff(old, new)
+            }.value
         }
     }
 
@@ -515,6 +577,19 @@ struct SettingsView: View {
                 }
                 Button("Show Welcome Screen Again") {
                     settings.firstRunDone = false
+                    model.showWelcome = true
+                }
+                Button("Restore Settings to Defaults") {
+                    if Prompt.confirm("Restore all settings to their defaults?", confirm: "Restore") {
+                        settings.restoreDefaults()
+                    }
+                }
+                Section("Support") {
+                    Button("Copy Diagnostics") { Diagnostics.copyToPasteboard() }
+                    Button("Report an Issue…") { Diagnostics.openIssueTracker() }
+                    Text("Diagnostics stay on this Mac until you paste them into an issue.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
@@ -550,6 +625,9 @@ struct SettingsView: View {
                 Stepper("Auto-compile delay: \(settings.autoCompileDelayMs) ms", value: $settings.autoCompileDelayMs, in: 500...10_000, step: 100)
                 Stepper("Compile timeout: \(settings.compileTimeoutSeconds) s", value: $settings.compileTimeoutSeconds, in: 10...600, step: 10)
                 Toggle("Enable shell escape for new projects", isOn: $settings.shellEscapeDefault)
+                Text("Shell escape lets project code run commands. Only enable it for projects you trust.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 if let workspace = model.workspace {
                     Section("Current project: \(workspace.name)") {
                         Picker("TeX engine", selection: Binding(get: { workspace.config.compiler }, set: { workspace.setCompiler($0) })) {
@@ -558,6 +636,7 @@ struct SettingsView: View {
                         Toggle("Shell escape (-shell-escape, needed by minted)", isOn: Binding(
                             get: { workspace.config.shellEscape },
                             set: { workspace.config.shellEscape = $0; workspace.saveConfig() }))
+                            .help("Allows project code to run commands. Only enable it for projects you trust.")
                         Picker("Main file", selection: Binding(get: { workspace.config.mainFile }, set: { workspace.setMainFile($0) })) {
                             ForEach(workspace.tree.files { $0.hasSuffix(".tex") }, id: \.self) { Text($0).tag($0) }
                         }
@@ -568,6 +647,25 @@ struct SettingsView: View {
                         Text(model.texDetected ? "No TeX tools found. Install MacTeX from tug.org/mactex." : "Detecting…")
                             .foregroundStyle(.secondary)
                     }
+                    LabeledContent("Custom latexmk") {
+                        HStack {
+                            TextField("Optional path", text: $settings.customLatexmkPath)
+                                .textFieldStyle(.roundedBorder)
+                            Button("Choose…") {
+                                let panel = NSOpenPanel()
+                                panel.canChooseFiles = true
+                                panel.canChooseDirectories = false
+                                panel.allowsMultipleSelection = false
+                                if panel.runModal() == .OK, let url = panel.url {
+                                    settings.customLatexmkPath = url.path
+                                }
+                            }
+                            Button("Re-check") { Task { await model.detectTex(force: true) } }
+                        }
+                    }
+                    Text("Use this for a TeX installation outside the standard locations.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     ForEach(TexEnvironment.toolNames, id: \.self) { name in
                         LabeledContent(name) {
                             if let tool = model.tex.tools[name] {
