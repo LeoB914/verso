@@ -47,10 +47,24 @@ jobs:
         run: brew install --cask basictex
       - name: Install the packages used by the templates
         run: |
-          sudo /Library/TeX/texbin/tlmgr update --self
+          # BasicTeX already ships pdflatex, xelatex and lualatex formats.
+          # Avoid the full xetex/luatex collections: their optex post-install
+          # hook currently breaks tlmgr's fmtutil call on TeX Live 2026.
           sudo /Library/TeX/texbin/tlmgr install \
-            latexmk biblatex biber lm booktabs texcount \
-            collection-xetex collection-luatex
+            latexmk biblatex biber lm booktabs texcount
+          for tool in pdflatex xelatex lualatex latexmk biber texcount; do
+            command -v "$tool" >/dev/null || {
+              echo "Missing TeX tool: $tool" >&2
+              exit 1
+            }
+          done
+          for file in biblatex.sty booktabs.sty lmodern.sty beamer.cls; do
+            kpsewhich "$file" >/dev/null || {
+              echo "Missing TeX package file: $file" >&2
+              exit 1
+            }
+          done
+
       - name: Run real-TeX integration tests
         env:
           TEST_RUNNER_VERSO_TEX_INTEGRATION: "1"
