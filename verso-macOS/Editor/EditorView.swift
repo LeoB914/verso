@@ -37,6 +37,8 @@ struct EditorView: NSViewRepresentable {
         document.storage.addLayoutManager(layoutManager)
 
         let textView = LatexTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 600), textContainer: container)
+        textView.setAccessibilityLabel("LaTeX editor: \(document.name)")
+        textView.setAccessibilityHelp("Edit LaTeX source. Control-Space shows completions; Command-Return compiles.")
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
@@ -109,6 +111,7 @@ struct EditorView: NSViewRepresentable {
                 old.storage.removeLayoutManager(layoutManager)
             }
             textView.hideCompletion()
+            textView.setAccessibilityLabel("LaTeX editor: \(document.name)")
             document.storage.addLayoutManager(layoutManager)
             coordinator.document = document
             coordinator.ruler?.invalidateLineStarts()

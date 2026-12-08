@@ -330,10 +330,10 @@ private struct FileRow: View {
             if isMain {
                 Text("Main")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.accentColor, in: Capsule())
+                    .background(Color.accentColor.opacity(0.25), in: Capsule())
             }
         }
         .padding(.horizontal, 8)

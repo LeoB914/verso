@@ -94,6 +94,8 @@ struct WorkspaceView: View {
                 .labelStyle(.titleAndIcon)
                 .fixedSize()
                 .help("Compile the document (⌘↩)")
+                .accessibilityLabel("Compile")
+                .accessibilityHint("Compiles the document. The menu contains build and engine commands.")
                 .accessibilityIdentifier("compileButton")
             }
         }
@@ -117,7 +119,7 @@ private struct CompileStatusView: View {
         case .compiling:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text("Compiling…").foregroundStyle(.secondary)
+                Text("Compiling…")
             }
             .font(.system(size: 12))
         case .success(let duration):
@@ -130,7 +132,6 @@ private struct CompileStatusView: View {
                 Label(String(format: "Compiled in %.1f s", duration), systemImage: "checkmark.circle")
                     .labelStyle(.titleAndIcon)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
             }
         case .failed(let message):
             Label(message, systemImage: "xmark.octagon")
@@ -138,7 +139,7 @@ private struct CompileStatusView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.red)
         case .canceled:
-            Text("Compile canceled").font(.system(size: 12)).foregroundStyle(.secondary)
+            Text("Compile canceled").font(.system(size: 12))
         }
     }
 }

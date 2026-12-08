@@ -51,5 +51,12 @@ final class VersoUITests: XCTestCase {
             print("UI HIERARCHY AFTER COMPILE WAIT:\n\(app.debugDescription)")
             XCTFail("The sample project did not compile")
         }
+
+        let editor = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "LaTeX editor: main.tex")).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5), "The editor needs an accessible name")
+        let pdf = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "document")).firstMatch
+        XCTAssertTrue(pdf.waitForExistence(timeout: 5), "The compiled PDF should be visible")
     }
 }

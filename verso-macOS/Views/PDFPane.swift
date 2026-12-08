@@ -180,6 +180,7 @@ struct PDFPane: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 50)
+                    .accessibilityLabel(pageCount > 0 ? "Page \(pageIndex + 1) of \(pageCount)" : "No PDF pages")
                 Button { workspace.pdf.nextPage() } label: { Image(systemName: "chevron.right") }
                     .help("Next page")
                     .accessibilityLabel("Next page")

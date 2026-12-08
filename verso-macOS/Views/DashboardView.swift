@@ -172,11 +172,11 @@ struct DashboardView: View {
                 Text(query.isEmpty ? (activeTag == nil ? "No projects yet." : "No projects with this tag.")
                                    : "No projects match “\(query)”.")
                     .font(.title3)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
                 Text(query.isEmpty ? "Create a new project from a template, open a folder, import a ZIP (e.g. from Overleaf), or drag a folder or ZIP here."
                                    : "Search matches project names only.")
                     .font(.callout)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 380)
                 if query.isEmpty {
